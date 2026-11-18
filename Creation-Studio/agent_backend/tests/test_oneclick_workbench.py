@@ -168,3 +168,17 @@ def test_conversion_stream_uses_agent_session_and_selected_skill(desk, monkeypat
                                  'model': 'chosen:model', 'skill': 'review', 'optimize': True})
     assert [json.loads(line) for line in response.text.splitlines()] == [
         {'delta': '草稿'}, {'replace': '正式稿'}, {'delta': '第二段'}, {'done': True}]
+
+
+def test_batch_keeps_groups_separated_by_blank_lines(tmp_path):
+    from app.oneclick_sql import build_batch
+
+    blocks = [
+        chr(10).join(['_::~OUTPUT_START::~_', f'时长：{duration}.0秒',
+                     f'SHOT 1: 第{index}组', '_::~OUTPUT_END::~_'])
+        for index, duration in enumerate((15, 15, 15, 15, 9), 1)
+    ]
+    source = (chr(10) * 2).join(blocks)
+    batch = build_batch(source, tmp_path, 'EP001', {'ratio': '16:9 横屏'})
+    assert [item['duration'] for item in batch['items']] == [15, 15, 15, 15, 9]
+    assert all(f'第{index}组' in item['prompt'] for index, item in enumerate(batch['items'], 1))

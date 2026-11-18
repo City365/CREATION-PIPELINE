@@ -124,7 +124,11 @@ def build_batch(source, root, eid, settings):
     skill = Path(__file__).resolve().parents[1] / 'skills' / '6-分镜提示词转批量任务格式'
     builder = run_path(str(skill / 'scripts' / 'build_tasks.py'))
     # Skill 5 wraps each video group in its own OUTPUT block.
-    normalized = re.sub(r'^\s*_::~OUTPUT_(START|END)::~_\s*$', lambda match: '*::~OUTPUT_' + match[1] + '::~*', source, flags=re.M)
+    normalized = re.sub(
+        r'^[ 	]*_::~OUTPUT_(START|END)::~_[ 	]*$',
+        lambda match: '*::~OUTPUT_' + match[1] + '::~*',
+        source.replace(chr(13) + chr(10), chr(10)), flags=re.M,
+    )
     records = builder['split_records'](normalized)
     if not records:
         raise HTTPException(422, '没有读到标准分镜提示词分组，请用技能 5 转换并保存后重试')
