@@ -108,6 +108,7 @@
 .ocv-board-shot-editor { background:var(--wmd-bg-2); }
 .ocv-board-shot-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px; padding:4px; }
 
+.ocv-workspace-content > .ocv-canvas > div > .ocv-shared-config { padding:5px; }
 .ocv-prompt-table-page .ocv-shared-config { gap:8px; }
 .ocv-prompt-table-page .ocv-shared-config label { gap:6px; white-space:nowrap; }
 .ocv-prompt-table-page .ocv-shared-config select { width:clamp(118px,11vw,180px); min-width:0; text-overflow:ellipsis; }
