@@ -134,7 +134,7 @@
 .ocv-prompt-pane > .ocv-prompt-version-toolbar { flex-wrap:wrap; justify-content:flex-end; }
 .ocv-prompt-pane h4 { margin:0; font-size:13px; }
 .ocv .ocv-prompt-row-content {
- height:calc(clamp(180px,27vh,320px) + 20px); min-height:0; box-sizing:border-box; overflow:auto;
+ height:calc(clamp(180px,27vh,320px) + 35px); min-height:0; box-sizing:border-box; overflow:auto;
  margin:0; padding:12px; border:0; border-radius:0; background:#fff;
  color:#000; scrollbar-color:#555 #fff; font:inherit; line-height:1.65; text-align:left;
 }
