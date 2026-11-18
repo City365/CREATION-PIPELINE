@@ -119,16 +119,26 @@
 .ocv-prompt-table tbody tr { cursor:default; }
 .ocv-prompt-table tbody tr:last-child > * { border-bottom:0; }
 .ocv-prompt-table small { display:block; color:var(--wmd-text-2); margin-top:3px; }
-.ocv .ocv-prompt-row-toggle { display:inline-flex; align-items:center; gap:4px; padding:2px; border-color:transparent; background:transparent; }
+.ocv .ocv-prompt-row-toggle { display:inline-flex; align-items:center; gap:7px; padding:2px; border-color:transparent; background:transparent; }
 .ocv .ocv-prompt-row-toggle:hover { color:var(--wmd-accent); }
-.ocv-prompt-preview { height:40px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ocv-prompt-chevron { width:6px; height:6px; border:solid currentColor; border-width:0 1px 1px 0; transform:rotate(-45deg); }
+.ocv-prompt-row-toggle[aria-expanded="true"] .ocv-prompt-chevron { transform:rotate(45deg); }
+.ocv-prompt-preview { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ocv .ocv-prompt-summary-row.expanded { background:var(--wmd-bg-2); }
+.ocv .ocv-prompt-summary-row.expanded > * { border-bottom:0; }
+.ocv .ocv-prompt-detail-row > td { padding:0 13px 13px; background:var(--wmd-bg-2); }
+.ocv-prompt-detail { display:grid; grid-template-columns:repeat(var(--prompt-pane-count),minmax(0,1fr)); gap:1px; border:1px solid var(--line); border-radius:8px; background:var(--line); overflow:hidden; }
+.ocv-prompt-pane { min-width:0; background:var(--wmd-bg-1); }
+.ocv-prompt-pane > header { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:43px; padding:4px 12px; border-bottom:1px solid var(--line); }
+.ocv-prompt-pane h4 { margin:0; font-size:13px; }
 .ocv .ocv-prompt-row-content {
- height:clamp(180px,29vh,300px); min-height:0; box-sizing:border-box; overflow:auto;
- margin:0 0 8px; padding:10px; border:1px solid var(--wmd-border-strong);
- border-radius:5px; background:var(--wmd-bg-1); line-height:1.55;
+ height:clamp(180px,27vh,320px); min-height:0; box-sizing:border-box; overflow:auto;
+ margin:0; padding:12px; border:0; border-radius:0; background:var(--wmd-bg-1);
+ color:var(--wmd-text); font:inherit; line-height:1.65; text-align:left;
 }
 .ocv .ocv-prompt-board-content p { white-space:pre-wrap; overflow-wrap:anywhere; margin:0 0 6px; }
 .ocv .ocv-prompt-table textarea.ocv-prompt-row-content { display:block; resize:none; }
+.ocv .ocv-prompt-row-content:focus-visible { outline-offset:-2px; }
 .ocv-prompt-row-actions { display:flex; flex-wrap:wrap; gap:5px; }
 .ocv .ocv-prompt-row-actions button { padding:5px 8px; }
 .ocv-prompt-source-shots { margin:8px 0 0; padding-left:18px; }

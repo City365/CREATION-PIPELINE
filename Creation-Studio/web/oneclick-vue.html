@@ -89,45 +89,52 @@
   <table class="ocv-prompt-table">
    <thead><tr><th scope="col">组号</th><th scope="col">分镜</th><th scope="col">转换稿</th><th scope="col">优化稿</th><th scope="col">操作</th></tr></thead>
    <tbody>
-    <tr v-for="row in promptTable" :key="row.group.id">
-     <th scope="row">
-      <button class="ocv-prompt-row-toggle" type="button"
-       :aria-expanded="expandedPromptRows.has(promptRowKey(row.group.id))" @click="togglePromptRow(row.group.id)">
-       <span aria-hidden="true">{{expandedPromptRows.has(promptRowKey(row.group.id))?'▾':'▸'}}</span>
-       <strong>{{row.group.id}}</strong>
-      </button>
-      <small>{{row.group.duration}} 秒</small>
-     </th>
-     <td>
-      <div class="ocv-prompt-preview">{{row.group.scene}} <small>{{row.group.shots.length}} 镜</small></div>
-      <div v-if="expandedPromptRows.has(promptRowKey(row.group.id))" class="ocv-prompt-row-content ocv-prompt-board-content"
-       tabindex="0" :aria-label="row.group.id+' 分镜'">
-      <p v-if="row.group.continuity">{{row.group.continuity}}</p><p v-if="row.group.details">{{row.group.details}}</p>
-      <ol class="ocv-prompt-source-shots"><li v-for="shot in row.group.shots" :key="shot.id">
-       <strong>{{shot.id}} · {{shot.start}}–{{shot.end}} 秒</strong>
-       <p>{{shot.camera}}</p><p>{{shot.action}}</p><p v-if="shot.details">{{shot.details}}</p><p v-if="shot.sound">{{shot.sound}}</p>
-      </li></ol>
-      </div>
-     </td>
-     <td v-for="(label,field) in {result:'转换稿',optimized:'优化稿'}" :key="field">
-      <template v-if="row[field]">
-       <div class="ocv-prompt-preview">{{promptPreview(row[field])}}</div>
-       <template v-if="expandedPromptRows.has(promptRowKey(row.group.id))">
-       <textarea class="ocv-prompt-row-content" :value="row[field]" :disabled="loading" :aria-label="row.group.id+' '+label"
-        @change="writePromptRows(field,[{id:row.group.id,prompt:$event.target.value}])"></textarea>
-       <div class="ocv-prompt-row-actions">
-        <button @click="copy(row[field])">复制</button>
-        <button v-if="field==='optimized'" :disabled="loading" @click="writePromptRows('result',[{id:row.group.id,prompt:row.optimized}])">采用此稿</button>
+    <template v-for="row in promptTable" :key="row.group.id">
+     <tr class="ocv-prompt-summary-row" :class="{expanded:expandedPromptRows.has(promptRowKey(row.group.id))}">
+      <th scope="row">
+       <button class="ocv-prompt-row-toggle" type="button"
+        :aria-expanded="expandedPromptRows.has(promptRowKey(row.group.id))" @click="togglePromptRow(row.group.id)">
+        <span class="ocv-prompt-chevron" aria-hidden="true"></span><strong>{{row.group.id}}</strong>
+       </button>
+       <small>{{row.group.duration}} 秒</small>
+      </th>
+      <td><div class="ocv-prompt-preview">{{row.group.scene}}</div><small>{{row.group.shots.length}} 镜</small></td>
+      <td v-for="field in ['result','optimized']" :key="field">
+       <div v-if="row[field]" class="ocv-prompt-preview">{{promptPreview(row[field])}}</div>
+       <span v-else class="ocv-muted">{{field==='result'?'待转换':'待优化'}}</span>
+      </td>
+      <td><div class="ocv-prompt-row-actions">
+       <button :disabled="loading||!adoptedBoard" @click="convertPromptRows('result',row.group.id)">转换</button>
+       <button :disabled="loading||!adoptedBoard||!row.result" @click="convertPromptRows('optimized',row.group.id)">优化</button>
+      </div></td>
+     </tr>
+     <tr v-if="expandedPromptRows.has(promptRowKey(row.group.id))" class="ocv-prompt-detail-row">
+      <td colspan="5">
+       <div class="ocv-prompt-detail" :style="{'--prompt-pane-count':1+Number(!!row.result)+Number(!!row.optimized)}">
+        <section class="ocv-prompt-pane">
+         <header><h4>分镜</h4></header>
+         <div class="ocv-prompt-row-content ocv-prompt-board-content" tabindex="0" :aria-label="row.group.id+' 分镜'">
+          <p v-if="row.group.continuity">{{row.group.continuity}}</p><p v-if="row.group.details">{{row.group.details}}</p>
+          <ol class="ocv-prompt-source-shots"><li v-for="shot in row.group.shots" :key="shot.id">
+           <strong>{{shot.id}} · {{shot.start}}–{{shot.end}} 秒</strong>
+           <p>{{shot.camera}}</p><p>{{shot.action}}</p><p v-if="shot.details">{{shot.details}}</p><p v-if="shot.sound">{{shot.sound}}</p>
+          </li></ol>
+         </div>
+        </section>
+        <template v-for="(label,field) in {result:'转换稿',optimized:'优化稿'}" :key="field">
+         <section v-if="row[field]" class="ocv-prompt-pane">
+          <header><h4>{{label}}</h4><div class="ocv-prompt-row-actions">
+           <button @click="copy(row[field])">复制</button>
+           <button v-if="field==='optimized'" :disabled="loading" @click="writePromptRows('result',[{id:row.group.id,prompt:row.optimized}])">采用此稿</button>
+          </div></header>
+          <textarea class="ocv-prompt-row-content" :value="row[field]" :disabled="loading" :aria-label="row.group.id+' '+label"
+           @change="writePromptRows(field,[{id:row.group.id,prompt:$event.target.value}])"></textarea>
+         </section>
+        </template>
        </div>
-       </template>
-      </template>
-      <span v-else class="ocv-muted">{{field==='result'?'待转换':'待优化'}}</span>
-     </td>
-     <td><div class="ocv-prompt-row-actions">
-      <button :disabled="loading||!adoptedBoard" @click="convertPromptRows('result',row.group.id)">转换</button>
-      <button :disabled="loading||!adoptedBoard||!row.result" @click="convertPromptRows('optimized',row.group.id)">优化</button>
-     </div></td>
-    </tr>
+      </td>
+     </tr>
+    </template>
    </tbody>
   </table>
  </div>
