@@ -348,7 +348,7 @@ def router_for(project_dependency):
                     body = body.model_copy(update={'input': adopted})
         if body.stage not in ('script','board','prompts'):raise HTTPException(422,'步骤不可转换')
         if not body.input.strip():raise HTTPException(422,'请先填写输入')
-        from app.models.factory import create_chat_model
+        from app.models.factory import create_chat_model, resolve_model
         from app.skills import look
         from app.main import skill_material
         guidance=''
@@ -371,13 +371,23 @@ def router_for(project_dependency):
                 text: str = Field(min_length=1, max_length=222000)
                 workbench_text_only: bool = True
 
+            effort = None
+            if body.stage in ('board', 'prompts'):
+                try:
+                    resolve_model(body.model or None, 'none')
+                except ValueError:
+                    pass
+                else:
+                    effort = 'none'
+
             session_id = 'workbench-' + uuid.uuid4().hex
             title = ('优化' if body.optimize else '转换') + ' · ' + eid + ' · ' + body.stage
             req = WorkbenchRequest(
                 session_id=session_id, client_request_id=session_id,
                 text=instruction + (' 请直接输出 JSON。' if body.stage == 'board' and structured else ' 请直接输出本步骤的 Markdown 正文。')
                      + chr(10) + messages[1]['content'],
-                model_id=body.model or None, permission='readonly',
+                model_id=body.model or None, permission='readonly', reasoning_effort=effort,
+                skill=(selected['name'] if body.skill else '')[:100],
             )
             picks = [{key: selected[key] for key in ('name', 'topic', 'source')}] if body.skill else []
             store.save(project, {'id': session_id, 'title': title, 'updated': int(time.time()*1000),

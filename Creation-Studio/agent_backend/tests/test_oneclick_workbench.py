@@ -151,6 +151,8 @@ def test_conversion_stream_uses_agent_session_and_selected_skill(desk, monkeypat
         assert req.session_id in sessions
         assert req.model_id == 'chosen:model'
         assert req.permission == 'readonly'
+        from app.harness.policy import profile
+        assert profile(req)['name'] == 'skill-delivery'
         assert picks[0]['topic'] == 'review'
         assert all(text in req.text for text in ('测试原文', '保留对白', '调整已有结果'))
 
