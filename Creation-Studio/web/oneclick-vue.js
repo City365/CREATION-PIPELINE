@@ -1,5 +1,5 @@
 'use strict';
-(function(){let mounted=null,templatePromise;const {createApp,ref,computed,onMounted,onUnmounted,watch,nextTick}=Vue;
+(function(){let mounted=null,templatePromise;const {createApp,ref,computed,onMounted,onUnmounted,watch}=Vue;
 const Component={props:['projectId','initialMode'],setup(props){
 const loading=ref(false),error=ref(''),data=ref(null),episode=ref(null),tab=ref('script'),layout=ref('cards'),scene=ref(''),selected=ref(null),mode=ref(props.initialMode||'script'),text=ref(''),files=ref([]),source=ref(''),editor=ref(null),notice=ref(''),promptTab=ref('video');const parameters=ref({model:'Seedance 2.0 Fast',ratio:'16:9 横屏',resolution:'760p',style:''});const manager=ref(true),creating=ref(false),history=ref([]),search=ref(''),creation=ref(''),projectTitle=ref(''),historyLoading=ref(false),historyLoaded=ref(false),projectView=ref('list'),sortBy=ref('updated'),statusFilter=ref('all');const stages=[['script','剧本'],['settings','设定'],['board','分镜'],['prompts','提示词']];
 const pageSection=ref('workbench');
@@ -99,16 +99,9 @@ function readBoard(text){
  try{const value=JSON.parse(text);return value?.version===1&&Array.isArray(value.groups)?value:null;}catch{return null;}
 }
 const promptStream=ref(null);
-const expandedPromptRows=ref(new Set()),promptRowVersions=ref(new Map());
+const promptRowVersions=ref(new Map());
 function promptRowKey(id){
  return JSON.stringify([creation.value,episode.value?.id,id]);
-}
-function togglePromptRow(id){
- const key=promptRowKey(id);
- const rows=expandedPromptRows.value;
- if(rows.has(key))rows.delete(key);
- else rows.add(key);
- nextTick(()=>document.getElementById('ocv-prompt-toggle-'+id)?.focus({preventScroll:true}));
 }
 function selectPromptVersion(id,field){
  promptRowVersions.value.set(promptRowKey(id),field);
@@ -135,11 +128,6 @@ function readPromptRows(source, groups){
  return bodies.length===groups.length
   ? bodies.map((prompt,index)=>({id:groups[index].id,prompt}))
   : null;
-}
-function promptPreview(prompt){
- const lines=prompt.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
- return lines.find(line=>/^(?:SHOT\b|镜头\s*\d|\[\s*\d)/i.test(line))
-  ||lines.find(line=>!line.startsWith('禁止'))||lines[0]||'';
 }
 const promptRows=computed(()=>{
  const groups=promptSource.value?.groups||[];
@@ -318,5 +306,5 @@ const rows=computed(()=>data.value?.series?.episodes||[]),shots=computed(()=>epi
 async function edit(name=documentName.value){const path=episode.value?.docs?.[name];if(!path){error.value='这一阶段还没有文档';return}if(drafts.has(draftKey(path))){editor.value=drafts.get(draftKey(path));return}await action(async()=>{editor.value=await request('/document?path='+encodeURIComponent(path));editor.value.label=name;editor.value.path=path})}
 async function save(){await action(async()=>{await request('/document',{method:'PUT',body:{path:editor.value.path,content:editor.value.content,expectedVersion:editor.value.version}});drafts.delete(draftKey(editor.value.path));episode.value=await request('/episodes/'+episode.value.id);editor.value=null;data.value=await request();notice.value='';toast('已保存')})}
 async function copy(value){try{await navigator.clipboard.writeText(value);notice.value='已复制'}catch{error.value='复制失败，请手动复制原文'}}function pickStage(key){goStep(key==='prompts'?promptTab.value:key)}function scaleClass(s){return s.close?'close':s.scale==='中景'||s.scale==='中近景'?'middle':'wide'}function shotNumber(s){return shots.value.indexOf(s)+1}watch([pageSection,manager,creating,episodeGrid,creation,()=>episode.value?.id,tab,loading],writeLocation,{flush:'post'});onUnmounted(()=>{window.removeEventListener('hashchange',onLocationChange);window.removeEventListener('popstate',onLocationChange);});onMounted(async()=>{window.addEventListener('hashchange',onLocationChange);window.addEventListener('popstate',onLocationChange);await restoreLocation();try{const r=await fetch('/api/agent/models',{headers:{'X-Project-Id':props.projectId}});const d=await r.json();models.value=d.models||d.data?.models||[];const sr=await fetch('/api/agent/skills',{headers:{'X-Project-Id':props.projectId}});const sd=await sr.json();skillOptions.value=(sd.items||sd.data?.items||[]).filter(s=>s.enabled!==false&&s.runtime_status==='available')}catch{}});
-return {expandedPromptRows,promptRowKey,togglePromptRow,selectPromptVersion,promptSource,promptPreview,promptRows,promptTable,promptStream,writePromptRows,convertPromptRows,adoptedBoard,readBoard,shotIsEditing,toggleShotEditor,workflowData,boardVersion,boardDraft,editBoardField,adoptBoard,pageSection,taskSummary,taskChapterCount,taskCover,editingTask,taskMenu,detailTask,taskOperation,renameValue,openTaskMenu,taskCommand,uploadCover,submitTask,runTaskOperation,closeCreation,changeCreationMode,uploadCreation,episodeSearch,newEpisodeDialog,newEpisodeTitle,newEpisodeSource,visibleEpisodes,episodeLabel,addEpisode,skillOptions,editingPane,renderContent,episodeGrid,batchTasks,taskForm,editBatchTask,saveBatchTask,conversion,models,taskId,saveConversion,convertText,swapConversion,syncConversion,prepareJson,validateParameters,backToEpisodes,groupOpen,toggleGroup,activeGroup,progressPercent,currentTitle,cancelEdit,workflow,currentStep,flatSteps,completedSteps,stepIndex,goStep,moveStep,historyLoading,historyLoaded,projectView,sortBy,statusFilter,projectStatus,manager,creating,history,search,creation,projectTitle,filteredHistory,loadHistory,showManager,openCreation,newCreation,dateLabel,loading,error,data,episode,tab,layout,scene,selected,mode,text,files,source,parameters,stages,refresh,begin,openEpisode,upload,rows,shots,filtered,total,avg,closeShare,scenes,prompts,promptTab,shotPrompt,documentName,edit,save,copy,pickStage,scaleClass,shotNumber,editor,notice};}};
+return {selectPromptVersion,promptSource,promptRows,promptTable,promptStream,writePromptRows,convertPromptRows,adoptedBoard,readBoard,shotIsEditing,toggleShotEditor,workflowData,boardVersion,boardDraft,editBoardField,adoptBoard,pageSection,taskSummary,taskChapterCount,taskCover,editingTask,taskMenu,detailTask,taskOperation,renameValue,openTaskMenu,taskCommand,uploadCover,submitTask,runTaskOperation,closeCreation,changeCreationMode,uploadCreation,episodeSearch,newEpisodeDialog,newEpisodeTitle,newEpisodeSource,visibleEpisodes,episodeLabel,addEpisode,skillOptions,editingPane,renderContent,episodeGrid,batchTasks,taskForm,editBatchTask,saveBatchTask,conversion,models,taskId,saveConversion,convertText,swapConversion,syncConversion,prepareJson,validateParameters,backToEpisodes,groupOpen,toggleGroup,activeGroup,progressPercent,currentTitle,cancelEdit,workflow,currentStep,flatSteps,completedSteps,stepIndex,goStep,moveStep,historyLoading,historyLoaded,projectView,sortBy,statusFilter,projectStatus,manager,creating,history,search,creation,projectTitle,filteredHistory,loadHistory,showManager,openCreation,newCreation,dateLabel,loading,error,data,episode,tab,layout,scene,selected,mode,text,files,source,parameters,stages,refresh,begin,openEpisode,upload,rows,shots,filtered,total,avg,closeShare,scenes,prompts,promptTab,shotPrompt,documentName,edit,save,copy,pickStage,scaleClass,shotNumber,editor,notice};}};
 window.ONECLICK_VUE={async mount(host,options){this.unmount();host.textContent='正在打开制作工作区…';try{templatePromise=templatePromise||fetch('/oneclick-vue.html').then(r=>{if(!r.ok)throw Error('组件模板加载失败');return r.text()});const template=await templatePromise;if(!host.isConnected)return;mounted=createApp({...Component,template},options);mounted.mount(host)}catch(e){host.textContent=e.message}},unmount(){if(mounted){mounted.unmount();mounted=null}}};})();

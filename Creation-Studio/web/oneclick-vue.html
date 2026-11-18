@@ -89,27 +89,9 @@
   <table class="ocv-prompt-table">
    <thead><tr><th scope="col">组别</th><th scope="col">分镜提示词</th><th scope="col">分镜视频提示词</th></tr></thead>
    <tbody>
-    <template v-for="row in promptTable" :key="row.group.id">
-     <tr v-if="!expandedPromptRows.has(promptRowKey(row.group.id))" class="ocv-prompt-summary-row" @click="togglePromptRow(row.group.id)">
+    <tr v-for="row in promptTable" :key="row.group.id" class="ocv-prompt-detail-row">
       <th scope="row" class="ocv-prompt-group-cell">
-       <button class="ocv-prompt-row-toggle" type="button"
-        :id="'ocv-prompt-toggle-'+row.group.id" aria-expanded="false" @click.stop="togglePromptRow(row.group.id)">
-        <span class="ocv-prompt-chevron" aria-hidden="true"></span><strong>{{row.group.id}}</strong>
-       </button>
-       <small>{{row.group.duration}} 秒</small>
-      </th>
-      <td><div class="ocv-prompt-preview">{{row.group.scene}}</div><small>{{row.group.shots.length}} 镜</small></td>
-      <td>
-       <div v-if="row.result" class="ocv-prompt-preview">{{promptPreview(row.result)}}</div>
-       <span v-else class="ocv-muted">待转换</span>
-      </td>
-     </tr>
-     <tr v-else class="ocv-prompt-detail-row">
-      <th scope="row" class="ocv-prompt-group-cell" @click="togglePromptRow(row.group.id)">
-        <button class="ocv-prompt-row-toggle" type="button" :id="'ocv-prompt-toggle-'+row.group.id"
-         aria-expanded="true" @click.stop="togglePromptRow(row.group.id)">
-         <span class="ocv-prompt-chevron" aria-hidden="true"></span><strong>{{row.group.id}}</strong>
-        </button>
+        <strong>{{row.group.id}}</strong>
         <small>{{row.group.duration}} 秒</small>
       </th>
       <td>
@@ -146,8 +128,7 @@
          <div v-else class="ocv-prompt-row-content ocv-prompt-empty">{{row.version==='result'?'待转换':'待优化'}}</div>
         </section>
       </td>
-     </tr>
-    </template>
+    </tr>
    </tbody>
   </table>
  </div>
