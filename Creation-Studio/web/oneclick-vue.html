@@ -167,14 +167,17 @@
   <div v-else-if="batchItem" class="ocv-batch-review-grid">
    <nav class="ocv-batch-review-nav" aria-label="分镜组别">
     <button v-for="(item,index) in batchDraft.items" :key="index" :aria-current="item===batchItem?'true':null"
-     @click="batchIndex=index">{{item.title}}</button>
+     @click="batchIndex=index">{{batchGroups[index]}}</button>
    </nav>
    <section class="ocv-batch-review-content" :key="batchItem.title">
     <details v-if="batchDraft.warnings?.length" class="ocv-batch-review-warnings">
      <summary>素材与参数待确认 · {{batchDraft.warnings.length}} 条</summary>
      <ul><li v-for="warning in batchDraft.warnings" :key="warning">{{warning}}</li></ul>
     </details>
-    <h3>参考图</h3>
+    <div class="ocv-batch-ref-heading">
+     <h3>参考图</h3>
+     <button type="button" :disabled="loading||batchItem.images.length>=9" @click="openBatchAssetPicker()">添加图片</button>
+    </div>
     <div v-if="batchItem.images.length" class="ocv-batch-ref-grid">
      <figure v-for="(image,index) in batchItem.images" :key="image.path+index">
       <button class="ocv-batch-ref-thumb" type="button" :aria-label="'放大图 '+(index+1)" @click="previewBatchImage(image)">
@@ -182,6 +185,10 @@
        <span>图 {{index+1}}</span>
       </button>
       <figcaption :title="image.note||batchImageName(image.path)">图 {{index+1}} · {{batchImageName(image.path)}}</figcaption>
+      <div class="ocv-batch-ref-actions">
+       <button type="button" :disabled="loading" :aria-label="'替换图 '+(index+1)" @click="openBatchAssetPicker(index)">替换</button>
+       <button type="button" :disabled="loading" :aria-label="'删除图 '+(index+1)" @click="removeBatchImage(index)">删除</button>
+      </div>
      </figure>
     </div>
     <p v-else class="ocv-muted">暂无参考图</p>
@@ -196,6 +203,19 @@
    </section>
   </div>
   <p v-else class="ocv-muted ocv-batch-review-empty">{{conversion.result?'任务 JSON 格式无效，请打开 JSON 检查。':'请先按技能 6 整理批量任务。'}}</p>
+  <dialog ref="batchAssetDialog" class="ocv-batch-asset-dialog ocv-new-episode-dialog" aria-label="从项目素材库选择图片"
+   @close="!batchAssetDialog?.open&&(batchAssetTarget=null)">
+   <header><h2>从项目素材库选择图片</h2><button type="button" @click="batchAssetDialog.close()">关闭</button></header>
+   <input v-model="batchAssetQuery" type="search" aria-label="搜索素材" placeholder="搜索素材名称或分类" autofocus>
+   <p v-if="batchAssetBusy" role="status">正在读取素材库…</p>
+   <p v-else-if="batchAssetError" role="alert">{{batchAssetError}}</p>
+   <div v-else-if="visibleBatchAssets.length" class="ocv-batch-asset-grid">
+    <button v-for="asset in visibleBatchAssets" :key="asset.rel" type="button" :title="asset.name" @click="selectBatchAsset(asset)">
+     <img :src="asset.url" alt="" loading="lazy"><span>{{asset.name}}</span>
+    </button>
+   </div>
+   <p v-else>没有匹配的图片</p>
+  </dialog>
   <dialog ref="batchImageDialog" class="ocv-batch-image-dialog" aria-label="参考图预览">
    <header><strong>{{batchImage?batchImageName(batchImage.path):''}}</strong><button @click="batchImageDialog.close()">关闭</button></header>
    <img v-if="batchImage" :src="batchImageUrl(batchImage.path)" :alt="batchImageName(batchImage.path)">

@@ -184,3 +184,15 @@
  .ocv-batch-review-nav { display:flex; gap:5px; border-right:0; border-bottom:1px solid var(--line); }
  .ocv .ocv-batch-review-nav button { width:auto; white-space:nowrap; flex:none; }
 }
+.ocv-batch-ref-heading { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px; }
+.ocv-batch-ref-heading h3 { margin:0; }
+.ocv-batch-ref-actions { display:flex; gap:5px; margin-top:6px; }
+.ocv .ocv-batch-ref-actions button { flex:1; min-width:0; padding:4px; }
+.ocv-batch-asset-dialog { width:min(720px,92vw); max-height:84vh; color:var(--ink); }
+.ocv-batch-asset-dialog::backdrop { background:rgb(0 0 0 / 35%); }
+.ocv-batch-asset-dialog header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:12px; }
+.ocv-batch-asset-dialog header h2 { margin:0; }
+.ocv-batch-asset-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(110px,1fr)); gap:8px; max-height:55vh; overflow:auto; margin-top:12px; }
+.ocv .ocv-batch-asset-grid button { min-width:0; padding:5px; text-align:left; }
+.ocv-batch-asset-grid img { display:block; width:100%; aspect-ratio:1; object-fit:cover; border-radius:4px; }
+.ocv-batch-asset-grid span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:4px; }

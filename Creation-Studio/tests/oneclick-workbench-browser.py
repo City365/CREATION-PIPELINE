@@ -227,11 +227,23 @@ async def main():
                 await enter(cid, 'json')
                 await page.reload()
                 await page.get_by_role('button', name='按技能 6 整理').click()
-                await page.get_by_role('navigation', name='分镜组别').get_by_role('button', name='第1集-镜头01').wait_for()
+                await page.get_by_role('navigation', name='分镜组别').get_by_role('button', name='G01', exact=True).wait_for()
+                async def asset_list(route):
+                    await route.fulfill(json={'ok': True, 'data': {'root': 'D:/assets', 'files': [
+                        {'name': '站台.png', 'media': 'image', 'rel': '素材/场景/站台.png', 'url': '/missing-test-image.png'},
+                    ]}})
+                assets_route = '**/api/assets/dir?*'
+                await page.route(assets_route, asset_list)
+                await page.get_by_role('button', name='添加图片').click()
+                await page.get_by_role('dialog', name='从项目素材库选择图片').get_by_role('button', name='站台.png').click()
+                await page.unroute(assets_route, asset_list)
                 await page.get_by_label('前置提示词（风格）').fill('验收风格')
                 await page.get_by_role('button', name='查看 JSON').click()
                 assert '验收风格' in await page.get_by_label('参数 JSON').input_value()
                 await page.get_by_role('button', name='保存参数').click()
+                await page.get_by_text('已保存', exact=True).wait_for()
+                saved = await api(url)
+                assert json.loads(saved['documents']['json'])['items'][0]['images'][0]['path'] == 'D:/assets/素材/场景/站台.png'
                 await page.get_by_role('button', name='参考生视频').click()
                 await page.get_by_role('button', name='详情 / 编辑').click()
                 await page.get_by_label('分镜名称').fill('镜头验收')
