@@ -110,11 +110,11 @@
 
 .ocv-prompt-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px; }
 .ocv-prompt-toolbar > span { margin-right:auto; color:var(--wmd-text-2); font-variant-numeric:tabular-nums; }
-.ocv-prompt-table-scroll { max-height:clamp(320px,56vh,840px); overflow:auto; border:1px solid #000; background:#fff; }
+.ocv-prompt-table-scroll { max-height:clamp(320px,56vh,840px); overflow:auto; border:1px solid var(--line); background:#fff; }
 .ocv .ocv-prompt-table { min-width:650px; table-layout:fixed; font-size:13px; color:#000; }
-.ocv .ocv-prompt-table :is(td,th) { background:#fff; color:#000; border-bottom:1px solid #000; }
-.ocv .ocv-prompt-table :is(td,th) + :is(td,th) { border-left:1px solid #000; }
-.ocv-prompt-table thead th { position:sticky; top:0; z-index:1; box-shadow:0 1px #000; }
+.ocv .ocv-prompt-table :is(td,th) { background:#fff; color:#000; border-bottom:1px solid var(--line); }
+.ocv .ocv-prompt-table :is(td,th) + :is(td,th) { border-left:1px solid var(--line); }
+.ocv-prompt-table thead th { position:sticky; top:0; z-index:1; box-shadow:0 1px var(--line); }
 .ocv-prompt-table th:first-child { width:86px; text-align:center; }
 .ocv .ocv-prompt-table .ocv-prompt-group-cell { text-align:center; vertical-align:middle; font-variant-numeric:tabular-nums; }
 .ocv .ocv-prompt-table tbody tr { cursor:default; }
@@ -122,9 +122,8 @@
 .ocv-prompt-table small { display:block; margin-top:3px; }
 .ocv .ocv-prompt-detail-row > td { padding:0; }
 .ocv-prompt-pane { min-width:0; }
-.ocv-prompt-pane > header { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:43px; padding:4px 12px; border-bottom:1px solid #000; }
-.ocv .ocv-prompt-table button { background:#fff; color:#000; border-color:#000; }
-.ocv .ocv-prompt-table button:focus-visible { outline-color:#000; }
+.ocv-prompt-pane > header { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:43px; padding:4px 12px; border-bottom:1px solid var(--line); }
+.ocv .ocv-prompt-table button { background:#fff; color:#000; border-color:var(--wmd-border-strong); }
 .ocv .ocv-prompt-version-switch { padding:5px 8px; white-space:nowrap; }
 .ocv-prompt-version-switch .active { font-weight:700; text-decoration:underline; }
 .ocv-prompt-pane > .ocv-prompt-version-toolbar { flex-wrap:wrap; justify-content:flex-end; }
@@ -136,10 +135,10 @@
 }
 .ocv .ocv-prompt-board-content p { white-space:pre-wrap; overflow-wrap:anywhere; margin:0 0 6px; }
 .ocv .ocv-prompt-table textarea.ocv-prompt-row-content { display:block; resize:none; }
-.ocv .ocv-prompt-row-content:focus-visible { outline:1px solid #000; outline-offset:-2px; }
+.ocv .ocv-prompt-row-content:focus-visible { outline-offset:-2px; }
 .ocv-prompt-row-actions { display:flex; flex-wrap:wrap; gap:5px; }
 .ocv .ocv-prompt-row-actions button { padding:5px 8px; }
 .ocv-prompt-source-shots { margin:8px 0 0; padding-left:18px; }
-.ocv-prompt-source-shots li+li { margin-top:8px; padding-top:8px; border-top:1px solid #000; }
+.ocv-prompt-source-shots li+li { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); }
 .ocv-prompt-legacy,.ocv-prompt-stream { padding:10px; border:1px solid var(--line); border-radius:6px; margin-top:8px; }
 .ocv .ocv-prompt-stream pre,.ocv .ocv-prompt-legacy pre { max-height:180px; overflow:auto; }
