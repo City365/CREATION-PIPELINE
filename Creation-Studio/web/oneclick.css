@@ -108,8 +108,9 @@
 .ocv-board-shot-editor { background:var(--wmd-bg-2); }
 .ocv-board-shot-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px; padding:4px; }
 
-.ocv-prompt-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px; }
-.ocv-prompt-toolbar > span { margin-right:auto; color:var(--wmd-text-2); font-variant-numeric:tabular-nums; }
+.ocv-prompt-table-page .ocv-shared-config { gap:8px; }
+.ocv-prompt-table-page .ocv-shared-config label { gap:6px; white-space:nowrap; }
+.ocv-prompt-table-page .ocv-shared-config select { width:clamp(118px,11vw,180px); min-width:0; text-overflow:ellipsis; }
 .ocv-prompt-table-scroll { max-height:clamp(320px,56vh,840px); overflow:auto; border:1px solid var(--line); background:#fff; }
 @media(min-width:961px) {
  .ocv-prompt-table-page > .ocv-prompt-table-scroll { flex:1 1 0; min-height:0; max-height:none; }
@@ -118,7 +119,7 @@
 .ocv .ocv-prompt-table :is(td,th) { background:#fff; color:#000; border-bottom:1px solid var(--line); }
 .ocv .ocv-prompt-table :is(td,th) + :is(td,th) { border-left:1px solid var(--line); }
 .ocv-prompt-table thead th { position:sticky; top:0; z-index:1; box-shadow:0 1px var(--line); }
-.ocv-prompt-table th:first-child { width:86px; text-align:center; }
+.ocv-prompt-table th:first-child { width:96px; text-align:center; white-space:nowrap; }
 .ocv .ocv-prompt-table .ocv-prompt-group-cell { text-align:center; vertical-align:middle; font-variant-numeric:tabular-nums; }
 .ocv .ocv-prompt-table tbody tr { cursor:default; }
 .ocv .ocv-prompt-table tbody tr:last-child > * { border-bottom:0; }

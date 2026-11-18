@@ -79,15 +79,13 @@
   <div class="ocv-shared-advice"><label for="ocv-board-advice">用户建议</label><textarea id="ocv-board-advice" v-model="conversion.advice" :disabled="loading"></textarea></div>
  </div>
 </template>
-<template v-else-if="tab==='prompts'&&promptSource"><div class="ocv-board-page ocv-prompt-table-page"><div class="ocv-shared-config"><label>模型<select :disabled="loading" v-model="conversion.model"><option value="">系统当前模型</option><option v-for="m in models" :value="m.id">{{m.label||m.model||m.id}}</option></select></label><label>转化技能<select :disabled="loading" v-model="conversion.skillId" aria-label="转化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><label>优化技能<select :disabled="loading" v-model="conversion.optimizeSkillId" aria-label="优化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><button :disabled="loading" @click="saveConversion">保存</button></div>
- <div class="ocv-prompt-toolbar">
-  <span>{{promptTable.filter(row=>row.result).length}} / {{promptTable.length}} 组已转换</span>
+<template v-else-if="tab==='prompts'&&promptSource"><div class="ocv-board-page ocv-prompt-table-page"><div class="ocv-shared-config"><label>模型<select :disabled="loading" v-model="conversion.model"><option value="">系统当前模型</option><option v-for="m in models" :value="m.id">{{m.label||m.model||m.id}}</option></select></label><label>转化技能<select :disabled="loading" v-model="conversion.skillId" aria-label="转化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><label>优化技能<select :disabled="loading" v-model="conversion.optimizeSkillId" aria-label="优化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><button :disabled="loading" @click="saveConversion">保存</button>
   <button :disabled="loading||!adoptedBoard||!promptTable.some(row=>row.result)" @click="openPromptRun('optimized')">一键优化</button>
   <button class="primary" :disabled="loading||!adoptedBoard" @click="openPromptRun('result')">一键转换</button>
  </div>
  <div class="ocv-prompt-table-scroll" tabindex="0" aria-label="分镜提示词对照">
   <table class="ocv-prompt-table">
-   <thead><tr><th scope="col">组别</th><th scope="col">分镜提示词</th><th scope="col">分镜视频提示词</th></tr></thead>
+   <thead><tr><th scope="col">组别（{{promptTable.length}}组）</th><th scope="col">分镜提示词</th><th scope="col">分镜视频提示词</th></tr></thead>
    <tbody>
     <tr v-for="row in promptTable" :key="row.group.id" class="ocv-prompt-detail-row">
       <th scope="row" class="ocv-prompt-group-cell">
