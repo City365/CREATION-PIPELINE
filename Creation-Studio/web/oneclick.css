@@ -151,3 +151,36 @@
 .ocv-prompt-dialog::backdrop { background:rgb(0 0 0 / 24%); }
 .ocv-prompt-dialog .ocv-prompt-dialog-scope { margin:-8px 0 16px; color:var(--wmd-text-2); }
 .ocv .ocv-prompt-dialog textarea { min-height:126px; }
+
+.ocv-batch-review { padding:5px; box-sizing:border-box; }
+.ocv-batch-review-toolbar { display:flex; flex-wrap:wrap; gap:8px; flex:none; }
+.ocv-batch-review-grid { display:grid; grid-template-columns:clamp(130px,19%,216px) minmax(0,1fr); flex:1 1 0; min-height:0; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+.ocv-batch-review-nav { padding:8px; overflow:auto; border-right:1px solid var(--line); background:var(--wmd-bg-2); }
+.ocv .ocv-batch-review-nav button { display:block; width:100%; padding:9px 10px; text-align:left; overflow-wrap:anywhere; margin-bottom:3px; border-color:transparent; background:transparent; }
+.ocv .ocv-batch-review-nav button[aria-current="true"] { border-color:var(--wmd-border-strong); background:var(--paper); font-weight:600; }
+.ocv-batch-review-content { min-width:0; overflow:auto; padding:16px; }
+.ocv-batch-review-content h3 { margin:0 0 12px; font-size:15px; }
+.ocv-batch-review-content label { display:grid; gap:8px; margin-top:16px; font-size:14px; font-weight:600; color:var(--ink); }
+.ocv .ocv-batch-review-content textarea { min-height:0; font-size:14px; font-weight:400; line-height:1.7; }
+.ocv-batch-prefix { height:96px; }
+.ocv-batch-prompt { height:260px; }
+.ocv-batch-ref-grid { display:grid; grid-template-columns:repeat(auto-fill,minmax(108px,132px)); gap:10px; }
+.ocv-batch-ref-grid figure { min-width:0; margin:0; }
+.ocv button.ocv-batch-ref-thumb { display:grid; place-items:center; position:relative; overflow:hidden; width:100%; aspect-ratio:1; padding:0; background:var(--wmd-bg-2); }
+.ocv-batch-ref-thumb img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; }
+.ocv-batch-ref-grid figcaption { margin-top:5px; font-size:12px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ocv-batch-review-warnings { margin-bottom:12px; font-size:13px; }
+.ocv-batch-review-warnings summary { cursor:pointer; }
+.ocv-batch-review-empty { padding:12px; }
+.ocv-batch-image-dialog { max-width:min(90vw,900px); max-height:90vh; border:1px solid var(--line); border-radius:8px; background:var(--paper); color:var(--ink); }
+.ocv-batch-image-dialog::backdrop { background:rgb(0 0 0 / 35%); }
+.ocv-batch-image-dialog header { display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:8px; }
+.ocv-batch-image-dialog img { display:block; max-width:100%; max-height:75vh; margin:auto; object-fit:contain; }
+@media(max-width:960px) {
+ .ocv-batch-review-grid { flex:none; min-height:360px; max-height:75vh; }
+}
+@media(max-width:600px) {
+ .ocv-batch-review-grid { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }
+ .ocv-batch-review-nav { display:flex; gap:5px; border-right:0; border-bottom:1px solid var(--line); }
+ .ocv .ocv-batch-review-nav button { width:auto; white-space:nowrap; flex:none; }
+}

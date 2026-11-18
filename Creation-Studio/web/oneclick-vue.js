@@ -64,12 +64,37 @@ const defaultSkills={
  board:'plugin:dir:4-分集剧本转分镜剧本',
  prompts:'plugin:dir:5-分镜剧本转分镜提示词',
 };
-const batchTasks=computed(()=>{
+function readBatch(text){
  try{
-  const batch=JSON.parse(episode.value?.workflow?.documents?.json||'null');
-  return batch?.version===1&&Array.isArray(batch.items)?batch:null;
+  const batch=JSON.parse(text||'null');
+  return batch?.version===1&&Array.isArray(batch.items)&&batch.items.length
+   &&batch.items.every(item=>item&&typeof item.title==='string'&&typeof item.prompt==='string'
+    &&Array.isArray(item.images)&&item.images.every(image=>image&&typeof image.path==='string'))?batch:null;
  }catch{return null;}
-});
+}
+const batchTasks=computed(()=>readBatch(episode.value?.workflow?.documents?.json));
+const batchDraft=computed(()=>readBatch(workflowData.value.json?.result));
+const batchIndex=ref(0),showBatchJson=ref(false);
+const batchItem=computed(()=>batchDraft.value?.items[batchIndex.value]||batchDraft.value?.items[0]);
+const batchImageDialog=ref(null),batchImage=ref(null);
+watch(()=>[creation.value,episode.value?.id],()=>{batchIndex.value=0;showBatchJson.value=false;});
+function editBatchDraft(field,value){
+ const batch=batchDraft.value;
+ if(!batchItem.value)return;
+ batchItem.value[field]=value;
+ workflowData.value.json.result=JSON.stringify(batch,null,2);
+}
+function batchImageName(path){
+ return path.replaceAll(String.fromCharCode(92),'/').split('/').pop()||'参考图';
+}
+function batchImageUrl(path){
+ return '/api/assets/file?rel='+encodeURIComponent(path.replaceAll(String.fromCharCode(92),'/').replace(/^assets[/]/i,''));
+}
+async function previewBatchImage(image){
+ batchImage.value=image;
+ await nextTick();
+ if(batchImageDialog.value&&!batchImageDialog.value.open)batchImageDialog.value.showModal();
+}
 const taskForm=ref(null);
 function editBatchTask(index){
  taskForm.value={index,item:JSON.parse(JSON.stringify(batchTasks.value.items[index]))};
@@ -287,8 +312,11 @@ function syncConversion(){if(tab.value==='prompts'&&workflowData.value.board?.fo
 async function prepareJson(){
  await action(async()=>{
   const batch=await request('/workflow/'+episode.value.id+'/batch',{method:'POST'});
+  for(const item of batch.items)item.prefixPrompt??=parameters.value.style||'';
   workflowData.value.json.result=JSON.stringify(batch,null,2);
-  notice.value='已整理 '+batch.items.length+' 条任务，请确认后保存';
+  batchIndex.value=0;
+  showBatchJson.value=false;
+  toast('已整理 '+batch.items.length+' 条任务');
  });
 }
 function validateParameters(){try{JSON.parse(conversion.value.result);notice.value='JSON 语法有效，参考图和模型参数仍需检查'}catch{error.value='JSON 格式无效，请修正后保存'}}
@@ -328,5 +356,5 @@ const rows=computed(()=>data.value?.series?.episodes||[]),shots=computed(()=>epi
 async function edit(name=documentName.value){const path=episode.value?.docs?.[name];if(!path){error.value='这一阶段还没有文档';return}if(drafts.has(draftKey(path))){editor.value=drafts.get(draftKey(path));return}await action(async()=>{editor.value=await request('/document?path='+encodeURIComponent(path));editor.value.label=name;editor.value.path=path})}
 async function save(){await action(async()=>{await request('/document',{method:'PUT',body:{path:editor.value.path,content:editor.value.content,expectedVersion:editor.value.version}});drafts.delete(draftKey(editor.value.path));episode.value=await request('/episodes/'+episode.value.id);editor.value=null;data.value=await request();notice.value='';toast('已保存')})}
 async function copy(value){try{await navigator.clipboard.writeText(value);notice.value='已复制'}catch{error.value='复制失败，请手动复制原文'}}function pickStage(key){goStep(key==='prompts'?promptTab.value:key)}function scaleClass(s){return s.close?'close':s.scale==='中景'||s.scale==='中近景'?'middle':'wide'}function shotNumber(s){return shots.value.indexOf(s)+1}watch([pageSection,manager,creating,episodeGrid,creation,()=>episode.value?.id,tab,loading],writeLocation,{flush:'post'});onUnmounted(()=>{window.removeEventListener('hashchange',onLocationChange);window.removeEventListener('popstate',onLocationChange);});onMounted(async()=>{window.addEventListener('hashchange',onLocationChange);window.addEventListener('popstate',onLocationChange);await restoreLocation();try{const r=await fetch('/api/agent/models',{headers:{'X-Project-Id':props.projectId}});const d=await r.json();models.value=d.models||d.data?.models||[];const sr=await fetch('/api/agent/skills',{headers:{'X-Project-Id':props.projectId}});const sd=await sr.json();skillOptions.value=(sd.items||sd.data?.items||[]).filter(s=>s.enabled!==false&&s.runtime_status==='available')}catch{}});
-return {selectPromptVersion,promptSource,promptRows,promptTable,promptStream,writePromptRows,promptDialog,promptRun,openPromptRun,confirmPromptRun,adoptedBoard,readBoard,shotIsEditing,toggleShotEditor,workflowData,boardVersion,boardDraft,editBoardField,adoptBoard,pageSection,taskSummary,taskChapterCount,taskCover,editingTask,taskMenu,detailTask,taskOperation,renameValue,openTaskMenu,taskCommand,uploadCover,submitTask,runTaskOperation,closeCreation,changeCreationMode,uploadCreation,episodeSearch,newEpisodeDialog,newEpisodeTitle,newEpisodeSource,visibleEpisodes,episodeLabel,addEpisode,skillOptions,editingPane,renderContent,episodeGrid,batchTasks,taskForm,editBatchTask,saveBatchTask,conversion,models,taskId,saveConversion,convertText,swapConversion,syncConversion,prepareJson,validateParameters,backToEpisodes,groupOpen,toggleGroup,activeGroup,progressPercent,currentTitle,cancelEdit,workflow,currentStep,flatSteps,completedSteps,stepIndex,goStep,moveStep,historyLoading,historyLoaded,projectView,sortBy,statusFilter,projectStatus,manager,creating,history,search,creation,projectTitle,filteredHistory,loadHistory,showManager,openCreation,newCreation,dateLabel,loading,error,data,episode,tab,layout,scene,selected,mode,text,files,source,parameters,stages,refresh,begin,openEpisode,upload,rows,shots,filtered,total,avg,closeShare,scenes,prompts,promptTab,shotPrompt,documentName,edit,save,copy,pickStage,scaleClass,shotNumber,editor,notice};}};
+return {selectPromptVersion,promptSource,promptRows,promptTable,promptStream,writePromptRows,promptDialog,promptRun,openPromptRun,confirmPromptRun,adoptedBoard,readBoard,shotIsEditing,toggleShotEditor,workflowData,boardVersion,boardDraft,editBoardField,adoptBoard,pageSection,taskSummary,taskChapterCount,taskCover,editingTask,taskMenu,detailTask,taskOperation,renameValue,openTaskMenu,taskCommand,uploadCover,submitTask,runTaskOperation,closeCreation,changeCreationMode,uploadCreation,episodeSearch,newEpisodeDialog,newEpisodeTitle,newEpisodeSource,visibleEpisodes,episodeLabel,addEpisode,skillOptions,editingPane,renderContent,episodeGrid,batchTasks,batchDraft,batchIndex,batchItem,showBatchJson,editBatchDraft,batchImageName,batchImageUrl,previewBatchImage,batchImageDialog,batchImage,taskForm,editBatchTask,saveBatchTask,conversion,models,taskId,saveConversion,convertText,swapConversion,syncConversion,prepareJson,validateParameters,backToEpisodes,groupOpen,toggleGroup,activeGroup,progressPercent,currentTitle,cancelEdit,workflow,currentStep,flatSteps,completedSteps,stepIndex,goStep,moveStep,historyLoading,historyLoaded,projectView,sortBy,statusFilter,projectStatus,manager,creating,history,search,creation,projectTitle,filteredHistory,loadHistory,showManager,openCreation,newCreation,dateLabel,loading,error,data,episode,tab,layout,scene,selected,mode,text,files,source,parameters,stages,refresh,begin,openEpisode,upload,rows,shots,filtered,total,avg,closeShare,scenes,prompts,promptTab,shotPrompt,documentName,edit,save,copy,pickStage,scaleClass,shotNumber,editor,notice};}};
 window.ONECLICK_VUE={async mount(host,options){this.unmount();host.textContent='正在打开制作工作区…';try{templatePromise=templatePromise||fetch('/oneclick-vue.html').then(r=>{if(!r.ok)throw Error('组件模板加载失败');return r.text()});const template=await templatePromise;if(!host.isConnected)return;mounted=createApp({...Component,template},options);mounted.mount(host)}catch(e){host.textContent=e.message}},unmount(){if(mounted){mounted.unmount();mounted=null}}};})();

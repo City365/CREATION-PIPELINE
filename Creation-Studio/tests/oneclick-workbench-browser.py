@@ -227,7 +227,10 @@ async def main():
                 await enter(cid, 'json')
                 await page.reload()
                 await page.get_by_role('button', name='按技能 6 整理').click()
-                await page.wait_for_function("document.querySelector('.ocv-json-editor').value.includes('镜头01')")
+                await page.get_by_role('navigation', name='分镜组别').get_by_role('button', name='第1集-镜头01').wait_for()
+                await page.get_by_label('前置提示词（风格）').fill('验收风格')
+                await page.get_by_role('button', name='查看 JSON').click()
+                assert '验收风格' in await page.get_by_label('参数 JSON').input_value()
                 await page.get_by_role('button', name='保存参数').click()
                 await page.get_by_role('button', name='参考生视频').click()
                 await page.get_by_role('button', name='详情 / 编辑').click()
@@ -236,6 +239,8 @@ async def main():
                 await page.get_by_role('heading', name='镜头验收').wait_for()
                 await page.reload()
                 await page.get_by_role('heading', name='镜头验收').wait_for()
+                await page.get_by_role('button', name='查看任务参数').click()
+                assert await page.get_by_label('前置提示词（风格）').input_value() == '验收风格'
             await check('技能6整理、逐镜表单与数据库刷新恢复', json_page)
 
             async def task_management():

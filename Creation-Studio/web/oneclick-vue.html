@@ -156,9 +156,51 @@
 </template>
 <template v-else-if="tab==='script'||tab==='prompts'"><div class="ocv-convert-page ocv-convert-clean"><div class="ocv-shared-config"><label>模型<select :disabled="loading" v-model="conversion.model"><option value="">系统当前模型</option><option v-for="m in models" :value="m.id">{{m.label||m.model||m.id}}</option></select></label><label>转化技能<select :disabled="loading" v-model="conversion.skillId" aria-label="转化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><label>优化技能<select :disabled="loading" v-model="conversion.optimizeSkillId" aria-label="优化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><button :disabled="loading" @click="syncConversion">读取上一步</button><button :disabled="loading" @click="saveConversion">保存</button></div><div class="ocv-editor-columns"><section v-for="(label,key) in {input:'原文 / 上游输入',result:'转换结果',optimized:'调整结果'}" :key="key"><header><h3>{{label}}</h3><button @click="editingPane[key]=!editingPane[key]">{{editingPane[key]?'预览':'编辑'}}</button><button v-if="key==='optimized'" :disabled="loading" @click="swapConversion">互换</button><button v-if="key!=='input'" class="primary" :disabled="loading" @click="convertText(key==='optimized')">转换</button></header><textarea v-if="editingPane[key]" class="ocv-stage-text" :disabled="loading" :readonly="key==='input'&&tab==='prompts'&&workflowData.board?.format==='board-v1'" v-model="conversion[key]" :aria-label="label"></textarea><article v-else class="ocv-md-pane ask-md" v-html="renderContent(conversion[key])"></article></section></div><div class="ocv-shared-advice"><label for="ocv-user-advice">用户建议</label><textarea id="ocv-user-advice" :disabled="loading" v-model="conversion.advice" placeholder="输入本次要求；每次转换都会自动携带这段建议。"></textarea></div></div></template>
 <template v-else-if="tab==='json'">
- <div class="ocv-section-head"><h2>批量任务整理</h2><span></span><button :disabled="loading" @click="prepareJson">按技能 6 整理</button></div>
- <textarea class="ocv-json-editor" :disabled="loading" v-model="conversion.result" aria-label="参数 JSON"></textarea>
- <div class="ocv-actions"><button @click="validateParameters">校验 JSON</button><button class="primary" :disabled="loading||!conversion.result" @click="saveConversion">保存参数</button></div>
+ <div class="ocv-board-page ocv-batch-review">
+  <div class="ocv-batch-review-toolbar">
+   <button :disabled="loading" @click="prepareJson">按技能 6 整理</button>
+   <button v-if="conversion.result" :disabled="loading" @click="showBatchJson=!showBatchJson">{{showBatchJson?'任务预览':'查看 JSON'}}</button>
+   <button v-if="showBatchJson" :disabled="loading" @click="validateParameters">校验 JSON</button>
+   <button class="primary" :disabled="loading||!batchDraft" @click="saveConversion">保存参数</button>
+  </div>
+  <textarea v-if="showBatchJson" class="ocv-json-editor" :disabled="loading" v-model="conversion.result" aria-label="参数 JSON"></textarea>
+  <div v-else-if="batchItem" class="ocv-batch-review-grid">
+   <nav class="ocv-batch-review-nav" aria-label="分镜组别">
+    <button v-for="(item,index) in batchDraft.items" :key="index" :aria-current="item===batchItem?'true':null"
+     @click="batchIndex=index">{{item.title}}</button>
+   </nav>
+   <section class="ocv-batch-review-content" :key="batchItem.title">
+    <details v-if="batchDraft.warnings?.length" class="ocv-batch-review-warnings">
+     <summary>素材与参数待确认 · {{batchDraft.warnings.length}} 条</summary>
+     <ul><li v-for="warning in batchDraft.warnings" :key="warning">{{warning}}</li></ul>
+    </details>
+    <h3>参考图</h3>
+    <div v-if="batchItem.images.length" class="ocv-batch-ref-grid">
+     <figure v-for="(image,index) in batchItem.images" :key="image.path+index">
+      <button class="ocv-batch-ref-thumb" type="button" :aria-label="'放大图 '+(index+1)" @click="previewBatchImage(image)">
+       <img :src="batchImageUrl(image.path)" :alt="batchImageName(image.path)" loading="lazy" @error="$event.target.hidden=true">
+       <span>图 {{index+1}}</span>
+      </button>
+      <figcaption :title="image.note||batchImageName(image.path)">图 {{index+1}} · {{batchImageName(image.path)}}</figcaption>
+     </figure>
+    </div>
+    <p v-else class="ocv-muted">暂无参考图</p>
+    <label>前置提示词（风格）
+     <textarea class="ocv-batch-prefix" :value="batchItem.prefixPrompt??parameters.style??''" :disabled="loading"
+      @change="editBatchDraft('prefixPrompt',$event.target.value)"></textarea>
+    </label>
+    <label>视频提示词
+     <textarea class="ocv-batch-prompt" :value="batchItem.prompt" :disabled="loading"
+      @change="editBatchDraft('prompt',$event.target.value)"></textarea>
+    </label>
+   </section>
+  </div>
+  <p v-else class="ocv-muted ocv-batch-review-empty">{{conversion.result?'任务 JSON 格式无效，请打开 JSON 检查。':'请先按技能 6 整理批量任务。'}}</p>
+  <dialog ref="batchImageDialog" class="ocv-batch-image-dialog" aria-label="参考图预览">
+   <header><strong>{{batchImage?batchImageName(batchImage.path):''}}</strong><button @click="batchImageDialog.close()">关闭</button></header>
+   <img v-if="batchImage" :src="batchImageUrl(batchImage.path)" :alt="batchImageName(batchImage.path)">
+  </dialog>
+ </div>
 </template>
 <template v-else-if="tab==='generation'">
  <div class="ocv-section-head"><h2>分镜列表</h2><span></span><p>共 {{batchTasks?.items.length||0}} 条</p><button @click="goStep('json')">查看任务参数</button></div>
