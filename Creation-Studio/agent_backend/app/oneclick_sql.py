@@ -7,8 +7,9 @@ import time
 import uuid
 from contextlib import contextmanager
 from pathlib import Path
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, Header, HTTPException
 from fastapi.responses import StreamingResponse
+from pydantic import Field
 from app import project_files
 from app.oneclick import Begin, TaskInfo, NewEpisode, WorkflowEdit, Convert
 
@@ -198,7 +199,7 @@ def router_for(project_dependency):
             return workflow_of(db,creation,eid)
 
     @router.post('/workflow/{eid}/convert')
-    async def convert(eid:str,body:Convert,project=Depends(project_dependency),creation:str='',stream:bool=False):
+    async def convert(eid:str,body:Convert,project=Depends(project_dependency),creation:str='',stream:bool=False,authorization:str|None=Header(default=None)):
         with database(project) as db:episode(db,creation,eid)
         if body.stage not in ('script','board','prompts'):raise HTTPException(422,'步骤不可转换')
         if not body.input.strip():raise HTTPException(422,'请先填写输入')
@@ -214,32 +215,60 @@ def router_for(project_dependency):
         instruction={'script':'将小说改编为逐场剧本，保留事实、对白和因果。','board':'将剧本转为逐镜分镜，明确时长、动作、声音和连续性。','prompts':'将分镜规范为逐镜视频提示词，保留镜号和时长。'}[body.stage]
         messages = [{'role':'system','content':instruction+' 所选技能：'+guidance},{'role':'user','content':('调整已有结果。' if body.optimize else '执行转换。')+'用户建议：'+body.advice+'\n材料：\n'+body.input}]
         if stream:
+            from app.main import ChatRequest, execute_chat, store
+
+            class WorkbenchRequest(ChatRequest):
+                # Workbench inputs include full upstream documents and revision notes.
+                text: str = Field(min_length=1, max_length=222000)
+                workbench_text_only: bool = True
+
+            session_id = 'workbench-' + uuid.uuid4().hex
+            title = ('优化' if body.optimize else '转换') + ' · ' + eid + ' · ' + body.stage
+            req = WorkbenchRequest(
+                session_id=session_id, client_request_id=session_id,
+                text=instruction + ' 请直接输出本步骤的 Markdown 正文。'
+                     + chr(10) + messages[1]['content'],
+                model_id=body.model or None, permission='readonly',
+            )
+            picks = [{key: selected[key] for key in ('name', 'topic', 'source')}] if body.skill else []
+            store.save(project, {'id': session_id, 'title': title, 'updated': int(time.time()*1000),
+                                 'pinned': False, 'messages': []})
+            agent = await execute_chat(req, project, authorization, picks)
+
             async def events():
                 def event(**payload):
                     return json.dumps(payload, ensure_ascii=False) + chr(10)
 
-                has_text = False
-                try:
-                    model = create_chat_model(body.model or None)
-                    async for chunk in model.astream(messages):
-                        content = chunk.content
-                        if isinstance(content, list):
-                            content = ''.join(
-                                block if isinstance(block, str) else block.get('text', '')
-                                for block in content
-                                if isinstance(block, str) or (
-                                    isinstance(block, dict) and block.get('type') in ('text', 'output_text')
-                                )
-                            )
-                        if isinstance(content, str) and content:
-                            has_text = has_text or bool(content.strip())
-                            yield event(delta=content)
-                    if has_text:
-                        yield event(done=True)
-                    else:
-                        yield event(error='模型未返回正文，请重试或检查模型配置')
-                except Exception:
-                    yield event(error='生成中断，请重试或检查模型渠道')
+                buffer = ''
+                separator = chr(10) * 2
+                answer = ''
+                completed = False
+                failure = ''
+                async for chunk in agent.body_iterator:
+                    buffer += chunk.decode('utf-8') if isinstance(chunk, bytes) else chunk
+                    while separator in buffer:
+                        frame, buffer = buffer.split(separator, 1)
+                        if not frame.startswith('data: '):
+                            continue
+                        payload = json.loads(frame[6:])
+                        kind = payload.get('type')
+                        if kind == 'delta':
+                            delta = payload.get('text', '')
+                            answer += delta
+                            yield event(delta=delta)
+                        elif kind == 'replace':
+                            answer = payload.get('text', '')
+                            yield event(replace=answer)
+                        elif kind == 'error':
+                            failure = payload.get('message') or '智能体执行失败'
+                        elif kind == 'done':
+                            completed = True
+                if failure:
+                    yield event(error=failure)
+                elif completed and answer.strip():
+                    yield event(done=True)
+                else:
+                    yield event(error='智能体未完成正文输出，请查看对应执行记录')
 
             return StreamingResponse(events(), media_type='application/x-ndjson',
                                      headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})

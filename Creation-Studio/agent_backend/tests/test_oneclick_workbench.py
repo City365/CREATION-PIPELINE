@@ -137,19 +137,34 @@ def test_model_errors_are_safe_and_actionable(desk, monkeypatch, kind, status):
     assert 'secret-value' not in r.text
 
 
-def test_conversion_stream_emits_deltas_and_completion(desk, monkeypatch):
+def test_conversion_stream_uses_agent_session_and_selected_skill(desk, monkeypatch):
     import json
-    from app.models import factory
+    from fastapi.responses import StreamingResponse
+    from app import main, skills
 
-    class Model:
-        async def astream(self, messages):
-            for content in ('第一段', [{'type': 'text', 'text': '第二段'}]):
-                yield type('Chunk', (), {'content': content})()
+    sessions = {}
+    monkeypatch.setattr(main.store, 'save', lambda project, session: sessions.update({session['id']: session}))
+    monkeypatch.setattr(skills, 'look', lambda *_: {'name': '调整技能', 'topic': 'review', 'source': 'builtin'})
+    monkeypatch.setattr(main, 'skill_material', lambda *_: ('正文', True))
 
-    monkeypatch.setattr(factory, 'create_chat_model', lambda _: Model())
+    async def execute(req, project, authorization, picks):
+        assert req.session_id in sessions
+        assert req.model_id == 'chosen:model'
+        assert req.permission == 'readonly'
+        assert picks[0]['topic'] == 'review'
+        assert all(text in req.text for text in ('测试原文', '保留对白', '调整已有结果'))
+
+        async def stream():
+            for data in ({'type': 'delta', 'text': '草稿'},
+                         {'type': 'replace', 'text': '正式稿'},
+                         {'type': 'delta', 'text': '第二段'}, {'type': 'done'}):
+                yield 'data: ' + json.dumps(data) + chr(10)*2
+        return StreamingResponse(stream())
+
+    monkeypatch.setattr(main, 'execute_chat', execute)
     client, cid = desk
     response = client.post('/agent/oneclick/workflow/EP001/convert?stream=true&creation=' + cid,
-                           json={'stage': 'script', 'input': '测试原文'})
-    assert response.headers['content-type'].startswith('application/x-ndjson')
+                           json={'stage': 'script', 'input': '测试原文', 'advice': '保留对白',
+                                 'model': 'chosen:model', 'skill': 'review', 'optimize': True})
     assert [json.loads(line) for line in response.text.splitlines()] == [
-        {'delta': '第一段'}, {'delta': '第二段'}, {'done': True}]
+        {'delta': '草稿'}, {'replace': '正式稿'}, {'delta': '第二段'}, {'done': True}]

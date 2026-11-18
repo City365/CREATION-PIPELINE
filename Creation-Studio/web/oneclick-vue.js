@@ -98,6 +98,7 @@ async function readConversionStream(response,onDelta){
     if(!line.trim())continue;
     const event=JSON.parse(line);
     if(event.error)throw Error(event.error);
+    if(typeof event.replace==='string'){content=event.replace;onDelta(content);}
     if(event.delta){content+=event.delta;onDelta(content);}
     if(event.done)done=true;
    }

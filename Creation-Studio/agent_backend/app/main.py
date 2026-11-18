@@ -261,6 +261,10 @@ def delete(sid:str,project=Depends(project_id)):
 @app.post('/agent/chat')
 async def chat(req:ChatRequest,project=Depends(project_id),authorization:str|None=Header(default=None)):
     req,picks=normalize_skill_request(req,project)
+    return await execute_chat(req, project, authorization, picks)
+
+
+async def execute_chat(req, project, authorization, picks):
     if runtime.enabled(project):
         if not store.get_session(project,req.session_id):raise HTTPException(404,'会话不存在，请重新创建')
         try:return await runtime.execute(req,project,lambda: _chat(req,project,authorization,picks))
@@ -473,7 +477,7 @@ async def _chat(req,project,authorization,picks=None):
             supplement_channel.notify=lambda item:pending.append({'type':'supplement_received','run_id':run_id,'items':[{'id':item['id'],'text':item['text'],'time':item['time']}]})
             yield event({'type':'start','session_id':req.session_id,'execution':receipt.copy()})
             direct_done=False
-            if not tools_ok and _IMAGE_INTENT.search(req.text or ''):
+            if not getattr(req, 'workbench_text_only', False) and not tools_ok and _IMAGE_INTENT.search(req.text or ''):
                 direct_done=True
                 try:
                     rewrite=await model.ainvoke([
