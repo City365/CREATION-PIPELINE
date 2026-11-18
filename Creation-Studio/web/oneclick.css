@@ -90,3 +90,20 @@
  .ocv-workspace-content:has(.ocv-board-page) { display:flex; overflow:hidden; }
  .ocv-workspace-content:has(.ocv-board-page)>.ocv-canvas { flex:1; min-width:0; }
 }
+
+.ocv-board-table-wrap { margin-top:12px; overflow:auto; border:1px solid var(--line); border-radius:6px; }
+.ocv table.ocv-board-shots { min-width:540px; margin:0; }
+.ocv-shot-number { width:54px; }
+.ocv-shot-time { width:78px; }
+.ocv-shot-camera { width:15%; }
+.ocv-shot-operation { width:58px; }
+.ocv .ocv-board-shots th,.ocv .ocv-board-shots td { padding:8px; border-right:1px solid var(--line); }
+.ocv .ocv-board-shots tr > :last-child { border-right:0; }
+.ocv .ocv-board-shots th:first-child { width:auto; }
+.ocv .ocv-board-shot-row { cursor:default; }
+.ocv .ocv-board-shot-row th { background:transparent; font-weight:600; }
+.ocv .ocv-board-shot-row td { white-space:pre-wrap; overflow-wrap:anywhere; }
+.ocv .ocv-board-shot-row .ocv-shot-time-value { white-space:nowrap; font-variant-numeric:tabular-nums; }
+.ocv .ocv-board-shot-row button { padding:4px 7px; white-space:nowrap; }
+.ocv-board-shot-editor { background:var(--wmd-bg-2); }
+.ocv-board-shot-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px; padding:4px; }
