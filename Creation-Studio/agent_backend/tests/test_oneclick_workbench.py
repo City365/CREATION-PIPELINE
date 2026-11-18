@@ -217,3 +217,11 @@ def test_structured_board_preserves_adopted_snapshot(desk):
     values['adoptedContent'] = optimized
     values['result'] = initial.replace('"end": 5', '"end": 4')
     assert save().status_code == 422
+
+
+def test_chapter_split_keeps_prose_starting_with_section_number():
+    source = '# 第三章 匠气\n他拿起木块。\n第三节对上。他伸手去回忆那个温度。\n\n第四章 桂花糕\n他走出作坊。'
+    from app.oneclick_sql import split_text
+    chapters = split_text(source)
+    assert len(chapters) == 2
+    assert '第三节对上。' in chapters[0]

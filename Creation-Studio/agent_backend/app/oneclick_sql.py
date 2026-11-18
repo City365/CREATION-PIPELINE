@@ -64,7 +64,9 @@ def workflow_of(db,cid,eid):
     return {'values':values,'version':hashlib.sha256(raw).hexdigest(),'source':ep['source'],'documents':documents}
 
 def split_text(text,novel=True):
-    pattern=r'(?=^#{0,3}\s*第[一二三四五六七八九十百千万零〇两0-9]+[章节回][^\n]*$)' if novel else r'(?=^#{0,3}\s*(?:第[一二三四五六七八九十百千万零〇两0-9]+集|EP[0-9]{3,}(?![0-9-]))[^\n]*$)'
+    chapter = r'第[一二三四五六七八九十百千万零〇两0-9]+[章节回]'
+    novel_heading = rf'^#{{1,6}}[ \t]*{chapter}[^\n]*$|^[ \t]*{chapter}(?:[ \t：:、.·-][^\n]*)?$'
+    pattern = rf'(?={novel_heading})' if novel else r'(?=^#{0,3}\s*(?:第[一二三四五六七八九十百千万零〇两0-9]+集|EP[0-9]{3,}(?![0-9-]))[^\n]*$)'
     parts=[p.strip() for p in re.split(pattern,text,flags=re.M) if p.strip()]
     if len(parts)>1 and not re.match(pattern,parts[0],flags=re.M):
         parts[1]=parts[0]+chr(10)*2+parts[1];parts.pop(0)
