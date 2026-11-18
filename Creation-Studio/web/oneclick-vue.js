@@ -87,6 +87,29 @@ const workflowCache=new Map();function cacheWorkflow(){if(episode.value)workflow
 const skillOptions=ref([]),editingPane=ref({input:false,result:false,optimized:false});
 function renderContent(text){return typeof markdownLite==='function'?markdownLite(text||''):String(text||'').replace(/[&<>]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]));}
 const conversion=computed(()=>workflowData.value[tab.value]||{});
+const boardVersion=ref('result');
+function readBoard(text){
+ try{const value=JSON.parse(text);return value?.version===1&&Array.isArray(value.groups)?value:null;}catch{return null;}
+}
+const boardDraft=computed(()=>readBoard(conversion.value[boardVersion.value]));
+function editBoardField(groupIndex,shotIndex,field,event){
+ const draft=boardDraft.value;
+ const group=draft.groups[groupIndex];
+ const target=shotIndex===null?group:group.shots[shotIndex];
+ target[field]=event.target.type==='number'?event.target.valueAsNumber:event.target.value;
+ conversion.value[boardVersion.value]=JSON.stringify(draft,null,2);
+}
+async function adoptBoard(){
+ if(!boardDraft.value)return;
+ const step=conversion.value;
+ const previous={adopted:step.adopted,adoptedContent:step.adoptedContent};
+ step.adopted=boardVersion.value;
+ step.adoptedContent=step[boardVersion.value];
+ await saveConversion('board');
+ if(error.value)Object.assign(step,previous);
+ else notice.value='已采用'+(boardVersion.value==='optimized'?'优化稿':'转换稿');
+}
+const adoptedBoard=computed(()=>episode.value?.workflow?.documents?.board||'');
 function taskId(row){const title=data.value?.series?.title||'';const prefix=parameters.value.taskPrefix||[...title].map(c=>/[a-z0-9]/i.test(c)?c.toUpperCase():({'龙':'L','骨':'G','匠':'J'}[c]||'')).join('')||'TASK';return prefix+'-'+row.id.replace('EP','');}
 async function loadWorkflow(){if(!episode.value)return;const cached=workflowCache.get(creation.value+':'+episode.value.id);if(cached){workflowData.value=cached.values;workflowVersion.value=cached.version;sourceNovel.value=cached.source;return}const result=episode.value.workflow||await request('/workflow/'+episode.value.id);workflowData.value=result.values;workflowVersion.value=result.version;sourceNovel.value=result.source;for(const key of ['script','board','prompts','json']){if(!workflowData.value[key])workflowData.value[key]={input:'',result:result.documents[key]||'',optimized:'',advice:'',skill:'忠实保留原文事实、对白和因果；保持人物、场景与道具状态连续。',model:'',skillId:defaultSkills[key]||''};}for(const key of ['script','board','prompts']){const step=workflowData.value[key];if(!step.skillId||['script','storyboard','prompt'].includes(step.skillId))step.skillId=defaultSkills[key];if(step.optimizeSkillId==null)step.optimizeSkillId=defaultSkills[key];}for(const [index,key] of ['script','board','prompts'].entries()){const step=workflowData.value[key];if(!step.input)step.input=index===0?result.source:workflowData.value[['script','board'][index-1]].result;}}
 async function saveConversion(stage=tab.value){if(typeof stage!=='string')stage=tab.value;const cid=creation.value,eid=episode.value.id,values=JSON.parse(JSON.stringify(workflowData.value[stage])),version=workflowVersion.value;await action(async()=>{const r=await request('/workflow/'+eid,{method:'PUT',body:{stage,values,version}});const cached=workflowCache.get(cid+':'+eid);if(cached)cached.version=r.version;if(creation.value===cid&&episode.value?.id===eid){workflowVersion.value=r.version;episode.value=await request('/episodes/'+eid);notice.value='本集转换记录已保存到工程';}})}
@@ -95,14 +118,25 @@ async function convertText(optimize=false){
  const input=optimize?target.result:target.input;
  if(!input?.trim()){error.value=optimize?'请先提供转换结果':'请先填写输入';return}
  const previous=target[field];
+ if(stage==='board')boardVersion.value=field;
  await action(async()=>{
   notice.value='正在等待模型输出…';
   try{
-   const result=await request('/workflow/'+episode.value.id+'/convert?stream=true',{
+   const result=await request('/workflow/'+episode.value.id+'/convert?stream=true'+(stage==='board'?'&structured=true':''),{
     method:'POST',
     body:{stage,model:target.model||'',input,advice:target.advice||'',skill:(optimize?target.optimizeSkillId:target.skillId)||'',optimize},
     onDelta(content){target[field]=content;notice.value='正在生成…';}
    });
+   if(stage==='board'&&readBoard(result.content)){
+    for(const key of ['result','optimized']){
+     const old=key===field?previous:target[key];
+     if(old&&!readBoard(old)){
+      target[key==='result'?'legacyResult':'legacyOptimized']=old;
+      if(key!==field)target[key]='';
+     }
+    }
+    target.format='board-v1';
+   }
    target[field]=result.content;
    notice.value='AI 转换完成，请审阅并保存';
   }catch(err){target[field]=previous;notice.value='';throw err;}
@@ -135,7 +169,7 @@ async function readConversionStream(response,onDelta){
  }
 }
 function swapConversion(){const s=conversion.value;[s.result,s.optimized]=[s.optimized,s.result];}
-function syncConversion(){const index=['script','board','prompts'].indexOf(tab.value);conversion.value.input=index===0?sourceNovel.value:workflowData.value[['script','board'][index-1]]?.result||'';}
+function syncConversion(){if(tab.value==='prompts'&&workflowData.value.board?.format==='board-v1'){conversion.value.input=adoptedBoard.value;return;}const index=['script','board','prompts'].indexOf(tab.value);conversion.value.input=index===0?sourceNovel.value:workflowData.value[['script','board'][index-1]]?.result||'';}
 async function prepareJson(){
  await action(async()=>{
   const batch=await request('/workflow/'+episode.value.id+'/batch',{method:'POST'});
@@ -156,10 +190,10 @@ function toggleGroup(index){openGroups.value[index]=!groupOpen(index);}
 function draftKey(path){return creation.value+':'+path;}
 function stashEditor(){if(editor.value)drafts.set(draftKey(editor.value.path),editor.value);}
 function restoreEditor(){const path=episode.value?.docs?.[documentName.value];editor.value=path?drafts.get(draftKey(path))||null:null;}
-function goStep(key){if(loading.value)return;tab.value=key;taskForm.value=null;selected.value=null;editor.value=null;openGroups.value[activeGroup.value]=true;if(['script','board','prompts'].includes(key)&&!conversion.value.input)syncConversion();writeLocation();}
+function goStep(key){if(loading.value)return;tab.value=key;taskForm.value=null;selected.value=null;editor.value=null;openGroups.value[activeGroup.value]=true;if(['script','board','prompts'].includes(key)&&(!conversion.value.input||key==='prompts'&&workflowData.value.board?.format==='board-v1'))syncConversion();writeLocation();}
 function cancelEdit(){if(editor.value)drafts.delete(draftKey(editor.value.path));editor.value=null;}
 function moveStep(delta){const step=flatSteps.value[stepIndex.value+delta];if(step)goStep(step.key);}
-async function request(path='',options={}){const r=await fetch('/api/agent/oneclick'+path+(!path.startsWith('/projects')&&creation.value?(path.includes('?')?'&':'?')+'creation='+encodeURIComponent(creation.value):''),{signal:AbortSignal.timeout(options.onDelta?180000:20000),method:options.method||'GET',headers:{'X-Project-Id':props.projectId,...(options.body?{'Content-Type':'application/json'}:{})},body:options.body?JSON.stringify(options.body):undefined});if(r.ok&&options.onDelta&&r.headers.get('content-type')?.includes('application/x-ndjson'))return readConversionStream(r,options.onDelta);const result=await r.json();if(!r.ok)throw Error(typeof result.detail==='string'?result.detail:Array.isArray(result.detail)?'输入参数无效，请检查字段类型和长度':result.error||'请求失败，请检查后端');return result;}
+async function request(path='',options={}){const r=await fetch('/api/agent/oneclick'+path+(!path.startsWith('/projects')&&creation.value?(path.includes('?')?'&':'?')+'creation='+encodeURIComponent(creation.value):''),{signal:AbortSignal.timeout(options.onDelta?600000:20000),method:options.method||'GET',headers:{'X-Project-Id':props.projectId,...(options.body?{'Content-Type':'application/json'}:{})},body:options.body?JSON.stringify(options.body):undefined});if(r.ok&&options.onDelta&&r.headers.get('content-type')?.includes('application/x-ndjson'))return readConversionStream(r,options.onDelta);const result=await r.json();if(!r.ok)throw Error(typeof result.detail==='string'?result.detail:Array.isArray(result.detail)?'输入参数无效，请检查字段类型和长度':result.error||'请求失败，请检查后端');return result;}
 async function action(fn){loading.value=true;error.value='';try{return await fn()}catch(e){error.value=e.name==='TimeoutError'?'读取超时，请重试；已保存的项目不会丢失。':e.message}finally{loading.value=false}}
 async function refresh(){return action(async()=>{data.value=await request();if(data.value.parameters)parameters.value={...parameters.value,...data.value.parameters}})}
 async function begin(){await action(async()=>{if(!projectTitle.value.trim())throw Error('请填写制作项目名称');if(!taskSummary.value.trim())throw Error('请填写简介');if(!taskCover.value)throw Error('请上传封面');if(mode.value!=='idea'&&!files.value.length)throw Error('请先上传文件或 ZIP');if(mode.value==='idea'&&!text.value.trim())throw Error('请填写灵感和想法');const result=await request('/projects',{method:'POST',body:{title:projectTitle.value.trim(),mode:mode.value,text:mode.value==='idea'?text.value:'',files:mode.value==='idea'?[]:files.value,parameters:parameters.value,...taskPayload()}});creation.value=result.id;data.value=result;const first=result.series?.episodes?.[0];episode.value=first?await request('/episodes/'+encodeURIComponent(first.id)):null;tab.value='script';creating.value=false;manager.value=false;episodeGrid.value=pageSection.value==='taskmanage';if(episode.value)await loadWorkflow();await loadHistory()})}
@@ -180,5 +214,5 @@ const rows=computed(()=>data.value?.series?.episodes||[]),shots=computed(()=>epi
 async function edit(name=documentName.value){const path=episode.value?.docs?.[name];if(!path){error.value='这一阶段还没有文档';return}if(drafts.has(draftKey(path))){editor.value=drafts.get(draftKey(path));return}await action(async()=>{editor.value=await request('/document?path='+encodeURIComponent(path));editor.value.label=name;editor.value.path=path})}
 async function save(){await action(async()=>{await request('/document',{method:'PUT',body:{path:editor.value.path,content:editor.value.content,expectedVersion:editor.value.version}});drafts.delete(draftKey(editor.value.path));episode.value=await request('/episodes/'+episode.value.id);editor.value=null;notice.value='原文已保存，结构视图已刷新';data.value=await request()})}
 async function copy(value){try{await navigator.clipboard.writeText(value);notice.value='已复制'}catch{error.value='复制失败，请手动复制原文'}}function pickStage(key){goStep(key==='prompts'?promptTab.value:key)}function scaleClass(s){return s.close?'close':s.scale==='中景'||s.scale==='中近景'?'middle':'wide'}function shotNumber(s){return shots.value.indexOf(s)+1}watch([pageSection,manager,creating,episodeGrid,creation,()=>episode.value?.id,tab,loading],writeLocation,{flush:'post'});onUnmounted(()=>{window.removeEventListener('hashchange',onLocationChange);window.removeEventListener('popstate',onLocationChange);});onMounted(async()=>{window.addEventListener('hashchange',onLocationChange);window.addEventListener('popstate',onLocationChange);await restoreLocation();try{const r=await fetch('/api/agent/models',{headers:{'X-Project-Id':props.projectId}});const d=await r.json();models.value=d.models||d.data?.models||[];const sr=await fetch('/api/agent/skills',{headers:{'X-Project-Id':props.projectId}});const sd=await sr.json();skillOptions.value=(sd.items||sd.data?.items||[]).filter(s=>s.enabled!==false&&s.runtime_status==='available')}catch{}});
-return {pageSection,taskSummary,taskChapterCount,taskCover,editingTask,taskMenu,detailTask,taskOperation,renameValue,openTaskMenu,taskCommand,uploadCover,submitTask,runTaskOperation,closeCreation,changeCreationMode,uploadCreation,episodeSearch,newEpisodeDialog,newEpisodeTitle,newEpisodeSource,visibleEpisodes,episodeLabel,addEpisode,skillOptions,editingPane,renderContent,episodeGrid,batchTasks,taskForm,editBatchTask,saveBatchTask,conversion,models,taskId,saveConversion,convertText,swapConversion,syncConversion,prepareJson,validateParameters,backToEpisodes,groupOpen,toggleGroup,activeGroup,progressPercent,currentTitle,cancelEdit,workflow,currentStep,flatSteps,completedSteps,stepIndex,goStep,moveStep,historyLoading,historyLoaded,projectView,sortBy,statusFilter,projectStatus,manager,creating,history,search,creation,projectTitle,filteredHistory,loadHistory,showManager,openCreation,newCreation,dateLabel,loading,error,data,episode,tab,layout,scene,selected,mode,text,files,source,parameters,stages,refresh,begin,openEpisode,upload,rows,shots,filtered,total,avg,closeShare,scenes,prompts,promptTab,shotPrompt,documentName,edit,save,copy,pickStage,scaleClass,shotNumber,editor,notice};}};
+return {workflowData,boardVersion,boardDraft,editBoardField,adoptBoard,pageSection,taskSummary,taskChapterCount,taskCover,editingTask,taskMenu,detailTask,taskOperation,renameValue,openTaskMenu,taskCommand,uploadCover,submitTask,runTaskOperation,closeCreation,changeCreationMode,uploadCreation,episodeSearch,newEpisodeDialog,newEpisodeTitle,newEpisodeSource,visibleEpisodes,episodeLabel,addEpisode,skillOptions,editingPane,renderContent,episodeGrid,batchTasks,taskForm,editBatchTask,saveBatchTask,conversion,models,taskId,saveConversion,convertText,swapConversion,syncConversion,prepareJson,validateParameters,backToEpisodes,groupOpen,toggleGroup,activeGroup,progressPercent,currentTitle,cancelEdit,workflow,currentStep,flatSteps,completedSteps,stepIndex,goStep,moveStep,historyLoading,historyLoaded,projectView,sortBy,statusFilter,projectStatus,manager,creating,history,search,creation,projectTitle,filteredHistory,loadHistory,showManager,openCreation,newCreation,dateLabel,loading,error,data,episode,tab,layout,scene,selected,mode,text,files,source,parameters,stages,refresh,begin,openEpisode,upload,rows,shots,filtered,total,avg,closeShare,scenes,prompts,promptTab,shotPrompt,documentName,edit,save,copy,pickStage,scaleClass,shotNumber,editor,notice};}};
 window.ONECLICK_VUE={async mount(host,options){this.unmount();host.textContent='正在打开制作工作区…';try{templatePromise=templatePromise||fetch('/oneclick-vue.html').then(r=>{if(!r.ok)throw Error('组件模板加载失败');return r.text()});const template=await templatePromise;if(!host.isConnected)return;mounted=createApp({...Component,template},options);mounted.mount(host)}catch(e){host.textContent=e.message}},unmount(){if(mounted){mounted.unmount();mounted=null}}};})();

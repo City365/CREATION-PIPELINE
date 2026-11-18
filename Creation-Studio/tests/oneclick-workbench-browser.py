@@ -113,7 +113,7 @@ async def main():
                 await pane('result', '# 未保存草稿')
                 await page.locator('.ocv-flow-heading').filter(has_text='剧本转分镜').click()
                 await page.locator('.ocv-shared-config').get_by_role('button',name='读取上一步').click()
-                assert '未保存草稿' in await value('input')
+                assert '未保存草稿' in await page.locator('.ocv-board-source article').inner_text()
                 await page.locator('.ocv-flow-heading').filter(has_text='小说转剧本').click()
                 assert '未保存草稿' in await value('result')
                 await page.locator('.ocv-episode-select select').select_option('EP002')

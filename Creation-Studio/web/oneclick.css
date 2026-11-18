@@ -62,3 +62,31 @@
 .ocv-batch-form label { display: grid; gap: 4px; }
 .ocv-batch-form input, .ocv-batch-form textarea { box-sizing: border-box; width: 100%; }
 .ocv-batch-warnings { margin-bottom: 10px; }
+
+.ocv-board-page { display:flex; flex-direction:column; height:100%; min-height:0; gap:12px; }
+.ocv-board-columns { display:grid; grid-template-columns:minmax(220px, 1fr) minmax(0, 2.2fr); gap:12px; flex:1; min-height:0; }
+.ocv-board-source, .ocv-board-results { display:flex; flex-direction:column; min-width:0; min-height:0; overflow:hidden; }
+.ocv-board-source header,.ocv-board-results header { display:flex; flex-wrap:wrap; align-items:center; gap:8px; padding:10px; background:var(--wmd-bg,#eef6f2); }
+.ocv-board-source header { justify-content:space-between; }
+.ocv-board-source h3 { margin:0; }
+.ocv-board-source article,.ocv-board-source textarea,.ocv-board-scroll { flex:1; min-height:0; overflow:auto; padding:12px; }
+.ocv-board-scroll pre { white-space:pre-wrap; overflow-wrap:anywhere; }
+.ocv-board-status { padding:0 12px; }
+.ocv-board-group { border:1px solid var(--wmd-border,#d8e6df); border-radius:8px; margin-bottom:10px; }
+.ocv-board-group summary { cursor:pointer; padding:12px; }
+.ocv-board-group summary span { margin-left:10px; }
+.ocv-board-group fieldset { border:0; margin:0; padding:0 12px 12px; min-width:0; }
+.ocv-board-group-fields { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.ocv-board-group label { display:grid; gap:4px; }
+.ocv-board-group input,.ocv-board-group textarea { width:100%; box-sizing:border-box; }
+.ocv-board-group textarea { min-height:74px; resize:vertical; }
+.ocv-board-shots { width:100%; table-layout:fixed; margin-top:12px; border-collapse:collapse; }
+.ocv-board-shots th,.ocv-board-shots td { text-align:left; vertical-align:top; padding:6px; border-bottom:1px solid var(--wmd-border,#d8e6df); }
+.ocv-board-shots th:first-child { width:16%; }
+@media(max-width:960px) { .ocv-board-columns { grid-template-columns:1fr; overflow:auto; } .ocv-board-source { min-height:220px; } .ocv-board-results { min-height:420px; } }
+.ocv table.ocv-board-shots { min-width:0; }
+.ocv .ocv-board-group textarea { min-height:74px; }
+@media(min-width:961px) {
+ .ocv-workspace-content:has(.ocv-board-page) { display:flex; overflow:hidden; }
+ .ocv-workspace-content:has(.ocv-board-page)>.ocv-canvas { flex:1; min-width:0; }
+}

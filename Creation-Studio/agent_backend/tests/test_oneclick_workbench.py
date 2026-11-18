@@ -182,3 +182,38 @@ def test_batch_keeps_groups_separated_by_blank_lines(tmp_path):
     batch = build_batch(source, tmp_path, 'EP001', {'ratio': '16:9 横屏'})
     assert [item['duration'] for item in batch['items']] == [15, 15, 15, 15, 9]
     assert all(f'第{index}组' in item['prompt'] for index, item in enumerate(batch['items'], 1))
+
+
+def test_structured_board_preserves_adopted_snapshot(desk):
+    import json
+
+    client, cid = desk
+    url = '/agent/oneclick/workflow/EP001?creation=' + cid
+
+    def draft(action):
+        return json.dumps({'version': 1, 'groups': [{
+            'id': 'G01', 'scene': '车站', 'duration': 5, 'continuity': '', 'details': '',
+            'shots': [{'id': 'S01', 'start': 0, 'end': 5, 'camera': '中景',
+                       'action': action, 'sound': '', 'details': ''}],
+        }]}, ensure_ascii=False)
+
+    initial, optimized = draft('收信'), draft('打开旧信')
+    values = {'format': 'board-v1', 'result': initial, 'optimized': optimized,
+              'adopted': 'optimized', 'adoptedContent': optimized}
+
+    def save():
+        version = client.get(url).json()['version']
+        return client.put(url, json={'stage': 'board', 'version': version, 'values': values})
+
+    assert save().status_code == 200
+    values['optimized'] = draft('浏览信纸')
+    assert save().status_code == 200
+    readback = client.get(url).json()
+    assert readback['documents']['board'] == optimized
+    assert readback['values']['board']['result'] == initial
+    assert readback['values']['board']['optimized'] == values['optimized']
+    values['adoptedContent'] = draft('未选中的内容')
+    assert save().status_code == 422
+    values['adoptedContent'] = optimized
+    values['result'] = initial.replace('"end": 5', '"end": 4')
+    assert save().status_code == 422

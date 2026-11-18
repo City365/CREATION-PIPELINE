@@ -113,6 +113,52 @@ def episode_of(db,cid,eid):
     return {'id':eid,'title':ep['title'],'source':ep['source'],'docs':{n:'sql:'+n for n in docs},'board':board,'videoPrompts':prompts,'workflow':workflow_of(db,cid,eid)}
 
 
+BOARD_FORMAT = """工作台输出协议优先于技能的排版要求，技能的剧情、分组、节拍和时长规则照常执行。
+仅输出一个 JSON 对象，不加代码围栏或说明。结构：
+{"version":1,"groups":[{"id":"G01","scene":"场景","duration":15,"continuity":"剧情承接",
+"details":"人物状态、空间、道具及其他整组信息","shots":[{"id":"S01","start":0,"end":4.5,
+"camera":"景别和运镜","action":"画面动作","sound":"完整对白和声音","details":"快切节拍及其余镜头信息"}]}]}。
+组内时间以秒计，从0开始连续排列，最后一镜结束时间等于组时长，组时长最多15秒。
+组号唯一，镜号在组内唯一。所有文本字段都填字符串，无内容填空字符串。
+保留技能要求的完整信息，使用 details 承接未单列的内容。优化时保留相同 JSON 结构。"""
+
+
+def parse_board(text):
+    import math
+
+    def number(value):
+        return type(value) in (float, int) and math.isfinite(value)
+
+    try:
+        doc = json.loads(text)
+        groups = doc['groups']
+        if doc['version'] != 1 or not isinstance(groups, list) or not groups:
+            raise ValueError()
+        group_ids = set()
+        for group in groups:
+            if (any(not isinstance(group[k], str) for k in ('id', 'scene', 'continuity', 'details'))
+                    or not group['id'].strip() or group['id'] in group_ids
+                    or not number(group['duration']) or not 0 < group['duration'] <= 15
+                    or not isinstance(group['shots'], list) or not group['shots']):
+                raise ValueError()
+            group_ids.add(group['id'])
+            shot_ids = set()
+            end = 0
+            for shot in group['shots']:
+                if (any(not isinstance(shot[k], str) for k in ('id', 'camera', 'action', 'sound', 'details'))
+                        or not shot['id'].strip() or shot['id'] in shot_ids
+                        or not number(shot['start']) or not number(shot['end'])
+                        or abs(shot['start'] - end) > 0.001 or shot['end'] <= shot['start']):
+                    raise ValueError()
+                shot_ids.add(shot['id'])
+                end = shot['end']
+            if abs(end - group['duration']) > 0.001:
+                raise ValueError()
+        return doc
+    except (ValueError, KeyError, TypeError, OverflowError):
+        raise HTTPException(422, '分镜 JSON 无效，请检查组号、镜号、字段和连续时长') from None
+
+
 def selected_standard_prompt_skill(skill):
     return skill in ('plugin:dir:5-分镜剧本转分镜提示词', '5-分镜剧本转分镜提示词')
 
@@ -255,6 +301,23 @@ def router_for(project_dependency):
             db.execute('BEGIN IMMEDIATE')
             current=workflow_of(db,creation,eid)
             if current['version']!=body.version:raise HTTPException(409,'记录已更新，请重新打开该集')
+            if body.stage == 'board' and body.values.get('format') == 'board-v1':
+                for field in ('result', 'optimized'):
+                    if body.values.get(field):
+                        parse_board(body.values[field])
+                adopted = body.values.get('adopted', '')
+                if adopted not in ('', 'result', 'optimized'):
+                    raise HTTPException(422, '采用版本无效')
+                result = body.values.get('adoptedContent', '')
+                if adopted:
+                    parse_board(result)
+                    previous = current['values'].get('board', {})
+                    same_snapshot = (previous.get('adopted') == adopted
+                                     and previous.get('adoptedContent') == result)
+                    if not same_snapshot and result != body.values.get(adopted):
+                        raise HTTPException(422, '采用版本必须与选中的分镜稿一致')
+                elif result:
+                    raise HTTPException(422, '请先选择采用版本')
             db.execute('INSERT OR REPLACE INTO production_steps VALUES(?,?,?,?)',(creation,eid,body.stage,json.dumps(body.values,ensure_ascii=False)))
             db.execute('INSERT OR REPLACE INTO production_documents VALUES(?,?,?,?)',(creation,eid,DOCS[body.stage],result))
             db.execute('UPDATE production_tasks SET updated_at=? WHERE id=?',(time.time(),creation))
@@ -271,8 +334,16 @@ def router_for(project_dependency):
         return build_batch(source, project_files.project_root(project), eid, settings)
 
     @router.post('/workflow/{eid}/convert')
-    async def convert(eid:str,body:Convert,project=Depends(project_dependency),creation:str='',stream:bool=False,authorization:str|None=Header(default=None)):
-        with database(project) as db:episode(db,creation,eid)
+    async def convert(eid:str,body:Convert,project=Depends(project_dependency),creation:str='',stream:bool=False,structured:bool=False,authorization:str|None=Header(default=None)):
+        with database(project) as db:
+            episode(db,creation,eid)
+            if body.stage == 'prompts' and not body.optimize:
+                workflow = workflow_of(db,creation,eid)
+                if workflow['values'].get('board', {}).get('format') == 'board-v1':
+                    adopted = workflow['documents'].get('board', '')
+                    if not adopted.strip():
+                        raise HTTPException(422, '请先在分镜步骤采用一个版本')
+                    body = body.model_copy(update={'input': adopted})
         if body.stage not in ('script','board','prompts'):raise HTTPException(422,'步骤不可转换')
         if not body.input.strip():raise HTTPException(422,'请先填写输入')
         from app.models.factory import create_chat_model
@@ -285,6 +356,8 @@ def router_for(project_dependency):
             guidance,used=skill_material(project,selected['topic'],selected['name'])
             if not used:raise HTTPException(422,'技能正文加载失败')
         instruction={'script':'将小说改编为逐场剧本，保留事实、对白和因果。','board':'将剧本转为逐镜分镜，明确时长、动作、声音和连续性。','prompts':'将分镜规范为逐镜视频提示词，保留镜号和时长。'}[body.stage]
+        if body.stage == 'board' and structured:
+            instruction += chr(10) + BOARD_FORMAT
         if body.stage == 'prompts' and selected_standard_prompt_skill(body.skill):
             instruction += ' 每个视频生成组分别使用技能规定的 OUTPUT_START 和 OUTPUT_END 标记，组内写明时长，供技能 6 逐组解析。'
         messages = [{'role':'system','content':instruction+' 所选技能：'+guidance},{'role':'user','content':('调整已有结果。' if body.optimize else '执行转换。')+'用户建议：'+body.advice+'\n材料：\n'+body.input}]
@@ -300,7 +373,7 @@ def router_for(project_dependency):
             title = ('优化' if body.optimize else '转换') + ' · ' + eid + ' · ' + body.stage
             req = WorkbenchRequest(
                 session_id=session_id, client_request_id=session_id,
-                text=instruction + ' 请直接输出本步骤的 Markdown 正文。'
+                text=instruction + (' 请直接输出 JSON。' if body.stage == 'board' and structured else ' 请直接输出本步骤的 Markdown 正文。')
                      + chr(10) + messages[1]['content'],
                 model_id=body.model or None, permission='readonly',
             )
@@ -340,6 +413,12 @@ def router_for(project_dependency):
                 if failure:
                     yield event(error=failure)
                 elif completed and answer.strip():
+                    if body.stage == 'board' and structured:
+                        try:
+                            parse_board(answer)
+                        except HTTPException as exc:
+                            yield event(error=exc.detail)
+                            return
                     yield event(done=True)
                 else:
                     yield event(error='智能体未完成正文输出，请查看对应执行记录')
