@@ -1,5 +1,5 @@
 'use strict';
-(function(){let mounted=null,templatePromise;const {createApp,ref,computed,onMounted,onUnmounted,watch}=Vue;
+(function(){let mounted=null,templatePromise;const {createApp,ref,computed,onMounted,onUnmounted,watch,nextTick}=Vue;
 const Component={props:['projectId','initialMode'],setup(props){
 const loading=ref(false),error=ref(''),data=ref(null),episode=ref(null),tab=ref('script'),layout=ref('cards'),scene=ref(''),selected=ref(null),mode=ref(props.initialMode||'script'),text=ref(''),files=ref([]),source=ref(''),editor=ref(null),notice=ref(''),promptTab=ref('video');const parameters=ref({model:'Seedance 2.0 Fast',ratio:'16:9 横屏',resolution:'760p',style:''});const manager=ref(true),creating=ref(false),history=ref([]),search=ref(''),creation=ref(''),projectTitle=ref(''),historyLoading=ref(false),historyLoaded=ref(false),projectView=ref('list'),sortBy=ref('updated'),statusFilter=ref('all');const stages=[['script','剧本'],['settings','设定'],['board','分镜'],['prompts','提示词']];
 const pageSection=ref('workbench');
@@ -162,7 +162,29 @@ function writePromptRows(field, updates, replace=false){
  }
  step.format='prompt-rows-v1';
 }
-async function convertPromptRows(field,id=null){
+const promptDialog=ref(null);
+const promptRun=ref(null);
+async function openPromptRun(field,id=null){
+ const optimize=field==='optimized';
+ const count=id?1:optimize?promptTable.value.filter(row=>row.result).length:promptTable.value.length;
+ promptRun.value={
+  field,id,scope:id||'本集 '+count+' 组',
+  title:optimize?'优化视频提示词':'转换视频提示词',
+  advice:optimize
+   ?'优化措辞和镜头衔接，保留镜号、顺序、时长、对白和参考素材。'
+   :'保留分镜组号、镜头顺序、时长和对白，保持人物、场景与道具状态连续。',
+ };
+ await nextTick();
+ const dialog=promptDialog.value;
+ if(dialog&&!dialog.open)dialog.showModal();
+}
+function confirmPromptRun(){
+ if(loading.value||!promptRun.value)return;
+ const {field,id,advice}=promptRun.value;
+ promptDialog.value.close();
+ void convertPromptRows(field,id,advice.trim());
+}
+async function convertPromptRows(field,id,advice){
  if(id)selectPromptVersion(id,field);
  const step=conversion.value,eid=episode.value.id,cid=creation.value;
  const optimize=field==='optimized';
@@ -173,7 +195,7 @@ async function convertPromptRows(field,id=null){
   try{
    const result=await request('/workflow/'+eid+'/convert?stream=true',{
     method:'POST',
-    body:{stage:'prompts',input:adoptedBoard.value,model:step.model||'',advice:step.advice||'',
+    body:{stage:'prompts',input:adoptedBoard.value,model:step.model||'',advice,
      skill:(optimize?step.optimizeSkillId:step.skillId)||'',optimize,prompt_group_ids:ids,
      prompt_draft:optimize?JSON.stringify({version:1,groups:draft}):''},
     onDelta(content){promptStream.value.content=content;},
@@ -306,5 +328,5 @@ const rows=computed(()=>data.value?.series?.episodes||[]),shots=computed(()=>epi
 async function edit(name=documentName.value){const path=episode.value?.docs?.[name];if(!path){error.value='这一阶段还没有文档';return}if(drafts.has(draftKey(path))){editor.value=drafts.get(draftKey(path));return}await action(async()=>{editor.value=await request('/document?path='+encodeURIComponent(path));editor.value.label=name;editor.value.path=path})}
 async function save(){await action(async()=>{await request('/document',{method:'PUT',body:{path:editor.value.path,content:editor.value.content,expectedVersion:editor.value.version}});drafts.delete(draftKey(editor.value.path));episode.value=await request('/episodes/'+episode.value.id);editor.value=null;data.value=await request();notice.value='';toast('已保存')})}
 async function copy(value){try{await navigator.clipboard.writeText(value);notice.value='已复制'}catch{error.value='复制失败，请手动复制原文'}}function pickStage(key){goStep(key==='prompts'?promptTab.value:key)}function scaleClass(s){return s.close?'close':s.scale==='中景'||s.scale==='中近景'?'middle':'wide'}function shotNumber(s){return shots.value.indexOf(s)+1}watch([pageSection,manager,creating,episodeGrid,creation,()=>episode.value?.id,tab,loading],writeLocation,{flush:'post'});onUnmounted(()=>{window.removeEventListener('hashchange',onLocationChange);window.removeEventListener('popstate',onLocationChange);});onMounted(async()=>{window.addEventListener('hashchange',onLocationChange);window.addEventListener('popstate',onLocationChange);await restoreLocation();try{const r=await fetch('/api/agent/models',{headers:{'X-Project-Id':props.projectId}});const d=await r.json();models.value=d.models||d.data?.models||[];const sr=await fetch('/api/agent/skills',{headers:{'X-Project-Id':props.projectId}});const sd=await sr.json();skillOptions.value=(sd.items||sd.data?.items||[]).filter(s=>s.enabled!==false&&s.runtime_status==='available')}catch{}});
-return {selectPromptVersion,promptSource,promptRows,promptTable,promptStream,writePromptRows,convertPromptRows,adoptedBoard,readBoard,shotIsEditing,toggleShotEditor,workflowData,boardVersion,boardDraft,editBoardField,adoptBoard,pageSection,taskSummary,taskChapterCount,taskCover,editingTask,taskMenu,detailTask,taskOperation,renameValue,openTaskMenu,taskCommand,uploadCover,submitTask,runTaskOperation,closeCreation,changeCreationMode,uploadCreation,episodeSearch,newEpisodeDialog,newEpisodeTitle,newEpisodeSource,visibleEpisodes,episodeLabel,addEpisode,skillOptions,editingPane,renderContent,episodeGrid,batchTasks,taskForm,editBatchTask,saveBatchTask,conversion,models,taskId,saveConversion,convertText,swapConversion,syncConversion,prepareJson,validateParameters,backToEpisodes,groupOpen,toggleGroup,activeGroup,progressPercent,currentTitle,cancelEdit,workflow,currentStep,flatSteps,completedSteps,stepIndex,goStep,moveStep,historyLoading,historyLoaded,projectView,sortBy,statusFilter,projectStatus,manager,creating,history,search,creation,projectTitle,filteredHistory,loadHistory,showManager,openCreation,newCreation,dateLabel,loading,error,data,episode,tab,layout,scene,selected,mode,text,files,source,parameters,stages,refresh,begin,openEpisode,upload,rows,shots,filtered,total,avg,closeShare,scenes,prompts,promptTab,shotPrompt,documentName,edit,save,copy,pickStage,scaleClass,shotNumber,editor,notice};}};
+return {selectPromptVersion,promptSource,promptRows,promptTable,promptStream,writePromptRows,promptDialog,promptRun,openPromptRun,confirmPromptRun,adoptedBoard,readBoard,shotIsEditing,toggleShotEditor,workflowData,boardVersion,boardDraft,editBoardField,adoptBoard,pageSection,taskSummary,taskChapterCount,taskCover,editingTask,taskMenu,detailTask,taskOperation,renameValue,openTaskMenu,taskCommand,uploadCover,submitTask,runTaskOperation,closeCreation,changeCreationMode,uploadCreation,episodeSearch,newEpisodeDialog,newEpisodeTitle,newEpisodeSource,visibleEpisodes,episodeLabel,addEpisode,skillOptions,editingPane,renderContent,episodeGrid,batchTasks,taskForm,editBatchTask,saveBatchTask,conversion,models,taskId,saveConversion,convertText,swapConversion,syncConversion,prepareJson,validateParameters,backToEpisodes,groupOpen,toggleGroup,activeGroup,progressPercent,currentTitle,cancelEdit,workflow,currentStep,flatSteps,completedSteps,stepIndex,goStep,moveStep,historyLoading,historyLoaded,projectView,sortBy,statusFilter,projectStatus,manager,creating,history,search,creation,projectTitle,filteredHistory,loadHistory,showManager,openCreation,newCreation,dateLabel,loading,error,data,episode,tab,layout,scene,selected,mode,text,files,source,parameters,stages,refresh,begin,openEpisode,upload,rows,shots,filtered,total,avg,closeShare,scenes,prompts,promptTab,shotPrompt,documentName,edit,save,copy,pickStage,scaleClass,shotNumber,editor,notice};}};
 window.ONECLICK_VUE={async mount(host,options){this.unmount();host.textContent='正在打开制作工作区…';try{templatePromise=templatePromise||fetch('/oneclick-vue.html').then(r=>{if(!r.ok)throw Error('组件模板加载失败');return r.text()});const template=await templatePromise;if(!host.isConnected)return;mounted=createApp({...Component,template},options);mounted.mount(host)}catch(e){host.textContent=e.message}},unmount(){if(mounted){mounted.unmount();mounted=null}}};})();

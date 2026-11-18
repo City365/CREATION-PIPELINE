@@ -82,8 +82,8 @@
 <template v-else-if="tab==='prompts'&&promptSource"><div class="ocv-board-page ocv-prompt-table-page"><div class="ocv-shared-config"><label>模型<select :disabled="loading" v-model="conversion.model"><option value="">系统当前模型</option><option v-for="m in models" :value="m.id">{{m.label||m.model||m.id}}</option></select></label><label>转化技能<select :disabled="loading" v-model="conversion.skillId" aria-label="转化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><label>优化技能<select :disabled="loading" v-model="conversion.optimizeSkillId" aria-label="优化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><button :disabled="loading" @click="saveConversion">保存</button></div>
  <div class="ocv-prompt-toolbar">
   <span>{{promptTable.filter(row=>row.result).length}} / {{promptTable.length}} 组已转换</span>
-  <button :disabled="loading||!adoptedBoard||!promptTable.some(row=>row.result)" @click="convertPromptRows('optimized')">一键优化</button>
-  <button class="primary" :disabled="loading||!adoptedBoard" @click="convertPromptRows('result')">一键转换</button>
+  <button :disabled="loading||!adoptedBoard||!promptTable.some(row=>row.result)" @click="openPromptRun('optimized')">一键优化</button>
+  <button class="primary" :disabled="loading||!adoptedBoard" @click="openPromptRun('result')">一键转换</button>
  </div>
  <div class="ocv-prompt-table-scroll" tabindex="0" aria-label="分镜提示词对照">
   <table class="ocv-prompt-table">
@@ -116,8 +116,8 @@
           </button>
           <div class="ocv-prompt-row-actions">
            <button :disabled="!row[row.version]" @click="copy(row[row.version])">复制</button>
-           <button :disabled="loading||!adoptedBoard" @click="convertPromptRows('result',row.group.id)">转换</button>
-           <button :disabled="loading||!adoptedBoard||!row.result" @click="convertPromptRows('optimized',row.group.id)">优化</button>
+           <button :disabled="loading||!adoptedBoard" @click="openPromptRun('result',row.group.id)">转换</button>
+           <button :disabled="loading||!adoptedBoard||!row.result" @click="openPromptRun('optimized',row.group.id)">优化</button>
            <button v-if="row.version==='optimized'&&row.optimized" :disabled="loading"
             @click="writePromptRows('result',[{id:row.group.id,prompt:row.optimized}]);selectPromptVersion(row.group.id,'result')">采用此稿</button>
           </div>
@@ -141,7 +141,19 @@
   <strong role="status">{{promptStream.id||'批量'}} · {{promptStream.field==='result'?'转换':'优化'}}中</strong>
   <pre v-if="promptStream.content">{{promptStream.content}}</pre>
  </section>
- <div class="ocv-shared-advice"><label for="ocv-prompt-advice">用户建议</label><textarea id="ocv-prompt-advice" v-model="conversion.advice" :disabled="loading"></textarea></div>
+ <dialog ref="promptDialog" class="ocv-new-episode-dialog ocv-prompt-dialog" aria-labelledby="ocv-prompt-run-title">
+  <form v-if="promptRun" @submit.prevent="confirmPromptRun">
+   <h2 id="ocv-prompt-run-title">{{promptRun.title}}</h2>
+   <p class="ocv-prompt-dialog-scope">处理范围 · {{promptRun.scope}}</p>
+   <label for="ocv-prompt-advice">用户建议
+    <textarea id="ocv-prompt-advice" autofocus v-model="promptRun.advice" maxlength="20000" placeholder="输入本次要求"></textarea>
+   </label>
+   <footer>
+    <button type="button" @click="promptDialog.close()">取消</button>
+    <button type="submit" class="primary" :disabled="loading">{{promptRun.field==='optimized'?'开始优化':'开始转换'}}</button>
+   </footer>
+  </form>
+ </dialog>
 </div>
 </template>
 <template v-else-if="tab==='script'||tab==='prompts'"><div class="ocv-convert-page ocv-convert-clean"><div class="ocv-shared-config"><label>模型<select :disabled="loading" v-model="conversion.model"><option value="">系统当前模型</option><option v-for="m in models" :value="m.id">{{m.label||m.model||m.id}}</option></select></label><label>转化技能<select :disabled="loading" v-model="conversion.skillId" aria-label="转化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><label>优化技能<select :disabled="loading" v-model="conversion.optimizeSkillId" aria-label="优化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><button :disabled="loading" @click="syncConversion">读取上一步</button><button :disabled="loading" @click="saveConversion">保存</button></div><div class="ocv-editor-columns"><section v-for="(label,key) in {input:'原文 / 上游输入',result:'转换结果',optimized:'调整结果'}" :key="key"><header><h3>{{label}}</h3><button @click="editingPane[key]=!editingPane[key]">{{editingPane[key]?'预览':'编辑'}}</button><button v-if="key==='optimized'" :disabled="loading" @click="swapConversion">互换</button><button v-if="key!=='input'" class="primary" :disabled="loading" @click="convertText(key==='optimized')">转换</button></header><textarea v-if="editingPane[key]" class="ocv-stage-text" :disabled="loading" :readonly="key==='input'&&tab==='prompts'&&workflowData.board?.format==='board-v1'" v-model="conversion[key]" :aria-label="label"></textarea><article v-else class="ocv-md-pane ask-md" v-html="renderContent(conversion[key])"></article></section></div><div class="ocv-shared-advice"><label for="ocv-user-advice">用户建议</label><textarea id="ocv-user-advice" :disabled="loading" v-model="conversion.advice" placeholder="输入本次要求；每次转换都会自动携带这段建议。"></textarea></div></div></template>

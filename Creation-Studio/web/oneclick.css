@@ -145,3 +145,7 @@
 .ocv-prompt-source-shots li+li { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); }
 .ocv-prompt-legacy,.ocv-prompt-stream { padding:10px; border:1px solid var(--line); border-radius:6px; margin-top:8px; }
 .ocv .ocv-prompt-stream pre,.ocv .ocv-prompt-legacy pre { max-height:180px; overflow:auto; }
+.ocv-prompt-dialog { color:var(--ink); }
+.ocv-prompt-dialog::backdrop { background:rgb(0 0 0 / 24%); }
+.ocv-prompt-dialog .ocv-prompt-dialog-scope { margin:-8px 0 16px; color:var(--wmd-text-2); }
+.ocv .ocv-prompt-dialog textarea { min-height:126px; }
