@@ -218,22 +218,25 @@ async def main():
             await check('保存空结果不会错误标记阶段完成', empty_progress)
 
             async def json_page():
-                await enter(cid)
-                await page.locator('.ocv-workflow-next input[type=checkbox]').check()
-                await page.locator('.ocv-flow-heading').filter(has_text='参数整理').click()
-                await page.get_by_role('button', name='从分镜与提示词整理').click()
-                assert await page.locator('.ocv-workspace-content textarea').count() > 0
+                url = '/workflow/EP001?creation=' + cid
+                workflow = await api(url)
+                block = chr(10).join(['_::~OUTPUT_START::~_', '时长：12秒',
+                                      'SHOT 1: 在车站收到旧信。', '_::~OUTPUT_END::~_'])
+                await api(url, 'put', {'stage': 'prompts', 'version': workflow['version'],
+                                       'values': {'result': block}})
+                await enter(cid, 'json')
                 await page.reload()
-                await page.get_by_role('heading', name='任务参数 JSON').wait_for()
-                assert 'step=json' in page.url
-                await page.locator('.ocv-workflow-next input[type=checkbox]').uncheck()
-                assert 'step=prompts' in page.url
-            await check('参数整理、JSON 页面与深链接恢复', json_page)
-
-            async def video_page():
-                await enter(cid, 'generation')
-                assert '视频提交与生成记录尚未接入' in await page.locator('.ocv-workspace-content').inner_text()
-            await check('参考生视频当前未接入状态', video_page)
+                await page.get_by_role('button', name='按技能 6 整理').click()
+                await page.wait_for_function("document.querySelector('.ocv-json-editor').value.includes('镜头01')")
+                await page.get_by_role('button', name='保存参数').click()
+                await page.get_by_role('button', name='参考生视频').click()
+                await page.get_by_role('button', name='详情 / 编辑').click()
+                await page.get_by_label('分镜名称').fill('镜头验收')
+                await page.get_by_role('button', name='保存任务').click()
+                await page.get_by_role('heading', name='镜头验收').wait_for()
+                await page.reload()
+                await page.get_by_role('heading', name='镜头验收').wait_for()
+            await check('技能6整理、逐镜表单与数据库刷新恢复', json_page)
 
             async def task_management():
                 await page.goto(BASE + f'/#oneclick?section=taskmanage&creation={cid}')

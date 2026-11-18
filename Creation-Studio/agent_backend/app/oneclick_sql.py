@@ -113,6 +113,48 @@ def episode_of(db,cid,eid):
     return {'id':eid,'title':ep['title'],'source':ep['source'],'docs':{n:'sql:'+n for n in docs},'board':board,'videoPrompts':prompts,'workflow':workflow_of(db,cid,eid)}
 
 
+def selected_standard_prompt_skill(skill):
+    return skill in ('plugin:dir:5-分镜剧本转分镜提示词', '5-分镜剧本转分镜提示词')
+
+
+def build_batch(source, root, eid, settings):
+    from runpy import run_path
+    from types import SimpleNamespace
+
+    skill = Path(__file__).resolve().parents[1] / 'skills' / '6-分镜提示词转批量任务格式'
+    builder = run_path(str(skill / 'scripts' / 'build_tasks.py'))
+    # Skill 5 wraps each video group in its own OUTPUT block.
+    normalized = re.sub(r'^\s*_::~OUTPUT_(START|END)::~_\s*$', lambda match: '*::~OUTPUT_' + match[1] + '::~*', source, flags=re.M)
+    records = builder['split_records'](normalized)
+    if not records:
+        raise HTTPException(422, '没有读到标准分镜提示词分组，请用技能 5 转换并保存后重试')
+    root = root.resolve()
+    assets = root / 'assets' / '素材'
+    char_dir = assets / '人物'
+    ratio = str(settings.get('ratio') or '16:9').split()[0].replace('：', ':')
+    if ratio not in builder['RATIOS']:
+        raise HTTPException(422, '项目画幅不在批量任务支持范围内')
+    episode_label = f'第{int(eid[2:])}集'
+
+    def images(folder):
+        if not folder.resolve().is_relative_to(root):
+            return []
+        return [p for p in builder['list_images'](folder)
+                if p.resolve().is_relative_to(root) and builder['in_episode'](p, folder, episode_label)]
+
+    mapping_file = skill / 'mapping.json'
+    mapping = json.loads(mapping_file.read_text(encoding='utf-8-sig')) if mapping_file.is_file() else {}
+    # Only project-owned paths can enter the task form.
+    mapping.pop('character_pins', None)
+    options = SimpleNamespace(char_dir=char_dir, ratio=ratio, title_prefix=episode_label + '-镜头',
+                              pad=2, start_at=1)
+    items, warnings, errors = builder['build_items'](
+        records, options, mapping, images(char_dir), images(assets / '场景'))
+    if errors:
+        raise HTTPException(422, '；'.join(errors))
+    return {'version': 1, 'items': items, 'warnings': warnings}
+
+
 def router_for(project_dependency):
     router=APIRouter(prefix='/agent/oneclick',tags=['oneclick-sql'])
     from app.oneclick_upload import upload_router
@@ -187,8 +229,24 @@ def router_for(project_dependency):
         result=body.values.get('result','')
         if not isinstance(result,str):raise HTTPException(422,'结果必须为文本')
         if body.stage=='json' and result.strip():
-            try:json.loads(result)
+            try:batch_config=json.loads(result)
             except ValueError:raise HTTPException(422,'JSON 格式无效，请修正后保存')
+            if (not isinstance(batch_config, dict) or batch_config.get('version') != 1
+                    or not isinstance(batch_config.get('items'), list) or not batch_config['items']):
+                raise HTTPException(422, '需要技能 6 的标准任务格式：version 为 1，items 为非空列表')
+            for index, item in enumerate(batch_config['items'], 1):
+                if (not isinstance(item, dict) or any(
+                    not isinstance(item.get(key), str) or not item[key].strip()
+                    for key in ('title', 'prompt', 'ratio')
+                ) or not isinstance(item.get('images'), list) or any(
+                    not isinstance(image, dict) or not isinstance(image.get('path'), str)
+                    or not isinstance(image.get('note'), str) for image in item['images']
+                )):
+                    raise HTTPException(422, f'第 {index} 条任务的名称、提示词、画幅或参考图无效')
+                duration = item.get('duration')
+                if duration is not None and (type(duration) is not int or not 1 <= duration <= 15):
+                    raise HTTPException(422, f'第 {index} 条任务时长须为 1–15 秒或留空')
+
         with database(project) as db:
             db.execute('BEGIN IMMEDIATE')
             current=workflow_of(db,creation,eid)
@@ -197,6 +255,16 @@ def router_for(project_dependency):
             db.execute('INSERT OR REPLACE INTO production_documents VALUES(?,?,?,?)',(creation,eid,DOCS[body.stage],result))
             db.execute('UPDATE production_tasks SET updated_at=? WHERE id=?',(time.time(),creation))
             return workflow_of(db,creation,eid)
+
+    @router.post('/workflow/{eid}/batch')
+    def batch(eid: str, project=Depends(project_dependency), creation: str = ''):
+        with database(project) as db:
+            workflow = workflow_of(db, creation, eid)
+            settings = state_of(db, creation)['parameters']
+        source = workflow['documents'].get('prompts', '')
+        if not source.strip():
+            raise HTTPException(422, '请先保存分镜视频提示词')
+        return build_batch(source, project_files.project_root(project), eid, settings)
 
     @router.post('/workflow/{eid}/convert')
     async def convert(eid:str,body:Convert,project=Depends(project_dependency),creation:str='',stream:bool=False,authorization:str|None=Header(default=None)):
@@ -213,6 +281,8 @@ def router_for(project_dependency):
             guidance,used=skill_material(project,selected['topic'],selected['name'])
             if not used:raise HTTPException(422,'技能正文加载失败')
         instruction={'script':'将小说改编为逐场剧本，保留事实、对白和因果。','board':'将剧本转为逐镜分镜，明确时长、动作、声音和连续性。','prompts':'将分镜规范为逐镜视频提示词，保留镜号和时长。'}[body.stage]
+        if body.stage == 'prompts' and selected_standard_prompt_skill(body.skill):
+            instruction += ' 每个视频生成组分别使用技能规定的 OUTPUT_START 和 OUTPUT_END 标记，组内写明时长，供技能 6 逐组解析。'
         messages = [{'role':'system','content':instruction+' 所选技能：'+guidance},{'role':'user','content':('调整已有结果。' if body.optimize else '执行转换。')+'用户建议：'+body.advice+'\n材料：\n'+body.input}]
         if stream:
             from app.main import ChatRequest, execute_chat, store
