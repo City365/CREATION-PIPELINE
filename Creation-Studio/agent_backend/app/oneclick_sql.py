@@ -1,0 +1,229 @@
+"""SQL-owned production tasks; files are imported only by explicit request."""
+import hashlib
+import json
+import re
+import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
+from pathlib import Path
+from fastapi import APIRouter, Depends, HTTPException
+from app import project_files
+from app.oneclick import Begin, TaskInfo, NewEpisode, WorkflowEdit, Convert
+
+SCHEMA = '''
+PRAGMA journal_mode=WAL;
+PRAGMA foreign_keys=ON;
+CREATE TABLE IF NOT EXISTS production_tasks(id TEXT PRIMARY KEY,title TEXT NOT NULL,summary TEXT NOT NULL,chapter_count INTEGER NOT NULL,cover TEXT NOT NULL,mode TEXT NOT NULL,parameters TEXT NOT NULL,created_at REAL NOT NULL,updated_at REAL NOT NULL,deleted_at REAL);
+CREATE TABLE IF NOT EXISTS production_episodes(task_id TEXT NOT NULL,episode_id TEXT NOT NULL,title TEXT NOT NULL,source TEXT NOT NULL DEFAULT '',PRIMARY KEY(task_id,episode_id),FOREIGN KEY(task_id) REFERENCES production_tasks(id));
+CREATE TABLE IF NOT EXISTS production_documents(task_id TEXT NOT NULL,episode_id TEXT NOT NULL,name TEXT NOT NULL,content TEXT NOT NULL,PRIMARY KEY(task_id,episode_id,name),FOREIGN KEY(task_id,episode_id) REFERENCES production_episodes(task_id,episode_id));
+CREATE TABLE IF NOT EXISTS production_steps(task_id TEXT NOT NULL,episode_id TEXT NOT NULL,stage TEXT NOT NULL,payload TEXT NOT NULL,PRIMARY KEY(task_id,episode_id,stage),FOREIGN KEY(task_id,episode_id) REFERENCES production_episodes(task_id,episode_id));
+'''
+DOCS={'script':'剧本.md','board':'分镜.md','prompts':'视频提示词.md','json':'视频任务参数.json'}
+
+@contextmanager
+def database(project):
+    root=project_files.project_root(project).resolve(strict=True)
+    folder=root/'project'
+    if folder.is_symlink():raise HTTPException(403,'项目目录不可用')
+    folder.mkdir(exist_ok=True)
+    file=folder/'production.sqlite'
+    if file.is_symlink():raise HTTPException(403,'数据库路径不可用')
+    for suffix in ('-wal','-shm'):
+        if Path(str(file)+suffix).is_symlink():raise HTTPException(403,'数据库附件路径不可用')
+    db=sqlite3.connect(file,timeout=10)
+    db.row_factory=sqlite3.Row
+    try:
+        db.executescript(SCHEMA)
+        with db:yield db
+    finally:db.close()
+
+def task(db,cid):
+    row=db.execute('SELECT * FROM production_tasks WHERE id=? AND deleted_at IS NULL',(cid,)).fetchone()
+    if not row:raise HTTPException(404,'任务不存在或已删除')
+    return dict(row)
+
+def episode(db,cid,eid):
+    task(db,cid)
+    row=db.execute('SELECT * FROM production_episodes WHERE task_id=? AND episode_id=?',(cid,eid)).fetchone()
+    if not row:raise HTTPException(404,'剧集不存在')
+    return dict(row)
+
+def state_of(db,cid):
+    info=task(db,cid)
+    rows=[dict(r) for r in db.execute('SELECT episode_id AS id,title FROM production_episodes WHERE task_id=? ORDER BY CAST(substr(episode_id,3) AS INTEGER)',(cid,))]
+    return {'exists':True,'info':{'title':info['title'],'summary':info['summary'],'cover':info['cover'],'chapterCount':info['chapter_count'],'mode':info['mode']},'series':{'title':info['title'],'episodes':rows},'parameters':json.loads(info['parameters'])}
+
+def workflow_of(db,cid,eid):
+    ep=episode(db,cid,eid)
+    values={r['stage']:json.loads(r['payload']) for r in db.execute('SELECT stage,payload FROM production_steps WHERE task_id=? AND episode_id=? ORDER BY stage',(cid,eid))}
+    raw=json.dumps(values,ensure_ascii=False,sort_keys=True).encode()
+    documents={k:r['content'] for r in db.execute('SELECT name,content FROM production_documents WHERE task_id=? AND episode_id=?',(cid,eid)) for k,n in DOCS.items() if n==r['name']}
+    return {'values':values,'version':hashlib.sha256(raw).hexdigest(),'source':ep['source'],'documents':documents}
+
+def split_text(text,novel=True):
+    pattern=r'(?=^#{0,3}\s*第[一二三四五六七八九十百千万零〇两0-9]+[章节回][^\n]*$)' if novel else r'(?=^#{0,3}\s*(?:第[一二三四五六七八九十百千万零〇两0-9]+集|EP[0-9]{3,}(?![0-9-]))[^\n]*$)'
+    parts=[p.strip() for p in re.split(pattern,text,flags=re.M) if p.strip()]
+    if len(parts)>1 and not re.match(pattern,parts[0],flags=re.M):
+        parts[1]=parts[0]+chr(10)*2+parts[1];parts.pop(0)
+    return parts
+
+def create(db,body):
+    info=TaskInfo(title=body.title,summary=body.summary,chapterCount=body.chapterCount,cover=body.cover).checked()
+    if body.mode not in ('idea','novel','script'):raise HTTPException(422,'无效模式')
+    if body.mode!='idea' and (body.text.strip() or not body.files):raise HTTPException(422,'请上传小说或剧本文件')
+    if body.mode=='idea' and not body.text.strip():raise HTTPException(422,'请填写灵感')
+    if sum(len(f.content) for f in body.files)+len(body.text)>12000000:raise HTTPException(413,'输入过大')
+    cid='cr-'+uuid.uuid4().hex;now=time.time()
+    params={**body.parameters}
+    if body.mode=='idea':params['inspiration']=body.text
+    db.execute('INSERT INTO production_tasks VALUES(?,?,?,?,?,?,?,?,?,NULL)',(cid,info['title'],info['summary'],info['chapterCount'],info['cover'],body.mode,json.dumps(params,ensure_ascii=False),now,now))
+    grouped={};index=0
+    for f in body.files:
+        name=f.name.replace(chr(92),'/')
+        if name.startswith('/') or ':' in name or any(p in ('.','..') for p in name.split('/')):raise HTTPException(422,'文件路径无效')
+        canonical=re.search(r'(EP[0-9]{3,})/(剧本|视觉设定|分镜|图片提示词|视频提示词)\.md$',name)
+        if canonical:
+            eid=canonical[1];item=grouped.setdefault(eid,{'title':eid,'source':'','docs':{}})
+            if canonical[2]+'.md' in item['docs']:raise HTTPException(422,'同一集出现重复文档')
+            item['docs'][canonical[2]+'.md']=f.content
+            continue
+        for part in split_text(f.content,body.mode=='novel'):
+            index+=1;eid=f'EP{index:03d}'
+            if eid in grouped:raise HTTPException(422,'输入剧集编号重复')
+            heading=next((line for line in part.splitlines() if re.match(r'^#{0,3}\s*(?:第[一二三四五六七八九十百千万零〇两0-9]+[章节回集]|EP[0-9]{3,})',line)),part.splitlines()[0])
+            title=heading.lstrip('# ').strip()[:100] or Path(name).stem
+            grouped[eid]={'title':title,'source':part if body.mode=='novel' else '', 'docs':{'剧本.md':part} if body.mode=='script' else {}}
+    if body.mode!='idea' and not grouped:raise HTTPException(422,'上传文件中没有可用正文')
+    for eid,item in grouped.items():
+        db.execute('INSERT INTO production_episodes VALUES(?,?,?,?)',(cid,eid,item['title'],item['source']))
+        for name,content in item['docs'].items():db.execute('INSERT INTO production_documents VALUES(?,?,?,?)',(cid,eid,name,content))
+    return {'id':cid,**state_of(db,cid)}
+
+def episode_of(db,cid,eid):
+    from app.oneclick import canonical
+    ep=episode(db,cid,eid)
+    docs={r['name']:r['content'] for r in db.execute('SELECT name,content FROM production_documents WHERE task_id=? AND episode_id=?',(cid,eid))}
+    try:board=canonical.views.parse_storyboard(docs['分镜.md']) if docs.get('分镜.md') else {'shots':[]}
+    except ValueError:board={'shots':[]}
+    try:prompts=canonical.views.parse_video_prompts(docs['视频提示词.md']) if docs.get('视频提示词.md') else []
+    except ValueError:prompts=[]
+    return {'id':eid,'title':ep['title'],'source':ep['source'],'docs':{n:'sql:'+n for n in docs},'board':board,'videoPrompts':prompts,'workflow':workflow_of(db,cid,eid)}
+
+
+def router_for(project_dependency):
+    router=APIRouter(prefix='/agent/oneclick',tags=['oneclick-sql'])
+    from app.oneclick_upload import upload_router
+    router.include_router(upload_router(project_dependency))
+
+    @router.get('/projects')
+    def projects(project=Depends(project_dependency)):
+        with database(project) as db:
+            items=[]
+            for r in db.execute('SELECT * FROM production_tasks WHERE deleted_at IS NULL ORDER BY updated_at DESC'):
+                item=dict(r);cid=item['id']
+                count=db.execute('SELECT COUNT(*) FROM production_episodes WHERE task_id=?',(cid,)).fetchone()[0]
+                counts={r['name']:r['n'] for r in db.execute('SELECT name,COUNT(*) AS n FROM production_documents WHERE task_id=? AND length(trim(content))>0 GROUP BY name',(cid,))}
+                items.append({'id':cid,'title':item['title'],'summary':item['summary'],'cover':item['cover'],'chapterCount':item['chapter_count'],'mode':item['mode'],'parameters':json.loads(item['parameters']),'episodeCount':count,'scriptCount':counts.get('剧本.md',0),'boardCount':counts.get('分镜.md',0),'promptCount':counts.get('视频提示词.md',0),'updatedAt':item['updated_at']})
+            return {'items':items}
+
+    @router.post('/projects')
+    def new_task(body:Begin,project=Depends(project_dependency)):
+        with database(project) as db:return create(db,body)
+
+    @router.get('')
+    def state(project=Depends(project_dependency),creation:str=''):
+        if not creation:return {'exists':False}
+        with database(project) as db:return state_of(db,creation)
+
+    @router.put('/projects/{cid}')
+    def update(cid:str,body:TaskInfo,project=Depends(project_dependency)):
+        info=body.checked()
+        with database(project) as db:
+            task(db,cid)
+            db.execute('UPDATE production_tasks SET title=?,summary=?,chapter_count=?,cover=?,updated_at=? WHERE id=?',(info['title'],info['summary'],info['chapterCount'],info['cover'],time.time(),cid))
+        return {'id':cid,**info}
+
+    @router.delete('/projects/{cid}')
+    def remove(cid:str,project=Depends(project_dependency)):
+        with database(project) as db:
+            task(db,cid);db.execute('UPDATE production_tasks SET deleted_at=? WHERE id=?',(time.time(),cid))
+        return {'deleted':True}
+
+    @router.post('/episodes')
+    def add_episode(body:NewEpisode,project=Depends(project_dependency),creation:str=''):
+        with database(project) as db:
+            db.execute('BEGIN IMMEDIATE');task(db,creation)
+            number=max([int(r[0][2:]) for r in db.execute('SELECT episode_id FROM production_episodes WHERE task_id=?',(creation,))] or [0])+1
+            eid=f'EP{number:03d}'
+            if not body.title.strip():raise HTTPException(422,'请填写名称')
+            db.execute('INSERT INTO production_episodes VALUES(?,?,?,?)',(creation,eid,body.title.strip(),body.source))
+            db.execute('UPDATE production_tasks SET updated_at=? WHERE id=?',(time.time(),creation))
+        return {'id':eid,'title':body.title.strip()}
+
+    @router.get('/workspace')
+    def workspace(project=Depends(project_dependency),creation:str='',episode_id:str=''):
+        with database(project) as db:
+            result=state_of(db,creation)
+            eid=episode_id or next((e['id'] for e in result['series']['episodes']), '')
+            result['episode']=episode_of(db,creation,eid) if eid else None
+            return result
+
+    @router.get('/episodes/{eid}')
+    def episode_view(eid:str,project=Depends(project_dependency),creation:str=''):
+        with database(project) as db:return episode_of(db,creation,eid)
+
+    @router.get('/workflow/{eid}')
+    def workflow(eid:str,project=Depends(project_dependency),creation:str=''):
+        with database(project) as db:return workflow_of(db,creation,eid)
+
+    @router.put('/workflow/{eid}')
+    def save(eid:str,body:WorkflowEdit,project=Depends(project_dependency),creation:str=''):
+        if body.stage not in DOCS or len(json.dumps(body.values))>4000000:raise HTTPException(422,'步骤或内容无效')
+        for field in ('input','result','optimized','advice','model','skill','skillId','optimizeSkillId'):
+            if field in body.values and not isinstance(body.values[field],str):raise HTTPException(422,'文本与配置字段必须为字符串')
+        result=body.values.get('result','')
+        if not isinstance(result,str):raise HTTPException(422,'结果必须为文本')
+        if body.stage=='json' and result.strip():
+            try:json.loads(result)
+            except ValueError:raise HTTPException(422,'JSON 格式无效，请修正后保存')
+        with database(project) as db:
+            db.execute('BEGIN IMMEDIATE')
+            current=workflow_of(db,creation,eid)
+            if current['version']!=body.version:raise HTTPException(409,'记录已更新，请重新打开该集')
+            db.execute('INSERT OR REPLACE INTO production_steps VALUES(?,?,?,?)',(creation,eid,body.stage,json.dumps(body.values,ensure_ascii=False)))
+            db.execute('INSERT OR REPLACE INTO production_documents VALUES(?,?,?,?)',(creation,eid,DOCS[body.stage],result))
+            db.execute('UPDATE production_tasks SET updated_at=? WHERE id=?',(time.time(),creation))
+            return workflow_of(db,creation,eid)
+
+    @router.post('/workflow/{eid}/convert')
+    async def convert(eid:str,body:Convert,project=Depends(project_dependency),creation:str=''):
+        with database(project) as db:episode(db,creation,eid)
+        if body.stage not in ('script','board','prompts'):raise HTTPException(422,'步骤不可转换')
+        if not body.input.strip():raise HTTPException(422,'请先填写输入')
+        from app.models.factory import create_chat_model
+        from app.skills import look
+        from app.main import skill_material
+        guidance=''
+        if body.skill:
+            selected=look(project,body.skill)
+            if not selected:raise HTTPException(422,'技能不可用')
+            guidance,used=skill_material(project,selected['topic'],selected['name'])
+            if not used:raise HTTPException(422,'技能正文加载失败')
+        instruction={'script':'将小说改编为逐场剧本，保留事实、对白和因果。','board':'将剧本转为逐镜分镜，明确时长、动作、声音和连续性。','prompts':'将分镜规范为逐镜视频提示词，保留镜号和时长。'}[body.stage]
+        try:
+            response=await create_chat_model(body.model or None).ainvoke([{'role':'system','content':instruction+' 所选技能：'+guidance},{'role':'user','content':('调整已有结果。' if body.optimize else '执行转换。')+'用户建议：'+body.advice+'\n材料：\n'+body.input}])
+            content=response.content
+            if isinstance(content,list):content='\n'.join(x.get('text','') for x in content if isinstance(x,dict))
+            if not isinstance(content,str) or not content.strip():raise HTTPException(502,'模型未返回正文，请重试或检查模型配置')
+            return {'content':content}
+        except HTTPException:raise
+        except ValueError:raise HTTPException(422,'所选模型不可用，请检查模型配置')
+        except Exception as exc:
+            status=getattr(exc,'status_code',None)
+            if status in (401,403):raise HTTPException(502,'模型渠道鉴权失败，请检查渠道凭据')
+            if status==429:raise HTTPException(429,'模型渠道限流或额度不足，请稍后重试')
+            if status in (500,502,503,504):raise HTTPException(502,'模型上游服务暂不可用，请稍后重试或选择其他已配置模型')
+            if 'Timeout' in type(exc).__name__:raise HTTPException(504,'模型响应超时，请稍后重试')
+            raise HTTPException(502,'模型调用失败，请检查渠道配置')
+    return router
