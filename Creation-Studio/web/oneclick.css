@@ -114,7 +114,6 @@
 .ocv .ocv-prompt-table { min-width:650px; table-layout:fixed; font-size:13px; }
 .ocv-prompt-table thead th { position:sticky; top:0; z-index:1; }
 .ocv-prompt-table th:first-child { width:86px; }
-.ocv-prompt-table th:last-child { width:134px; }
 .ocv-prompt-table tbody th { background:transparent; font-variant-numeric:tabular-nums; }
 .ocv-prompt-table tbody tr { cursor:default; }
 .ocv-prompt-table tbody tr:last-child > * { border-bottom:0; }
@@ -124,12 +123,17 @@
 .ocv-prompt-chevron { width:6px; height:6px; border:solid currentColor; border-width:0 1px 1px 0; transform:rotate(-45deg); }
 .ocv-prompt-row-toggle[aria-expanded="true"] .ocv-prompt-chevron { transform:rotate(45deg); }
 .ocv-prompt-preview { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.ocv .ocv-prompt-summary-row.expanded { background:var(--wmd-bg-2); }
-.ocv .ocv-prompt-summary-row.expanded > * { border-bottom:0; }
-.ocv .ocv-prompt-detail-row > td { padding:0 13px 13px; background:var(--wmd-bg-2); }
-.ocv-prompt-detail { display:grid; grid-template-columns:repeat(var(--prompt-pane-count),minmax(0,1fr)); gap:1px; border:1px solid var(--line); border-radius:8px; background:var(--line); overflow:hidden; }
+.ocv .ocv-prompt-detail-row > td { padding:10px 13px 13px; background:var(--wmd-bg-2); }
+.ocv-prompt-detail { display:grid; grid-template-columns:minmax(0,2fr) minmax(0,3fr); gap:1px; border:1px solid var(--line); border-radius:8px; background:var(--line); overflow:hidden; }
 .ocv-prompt-pane { min-width:0; background:var(--wmd-bg-1); }
 .ocv-prompt-pane > header { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:43px; padding:4px 12px; border-bottom:1px solid var(--line); }
+.ocv-prompt-group-title { display:flex; align-items:center; justify-content:center; gap:10px; flex-wrap:wrap; padding:0 0 10px; }
+.ocv-prompt-group-title > span { color:var(--wmd-text-2); }
+.ocv-prompt-version-switch { display:flex; gap:3px; }
+.ocv .ocv-prompt-version-switch button { padding:5px 8px; white-space:nowrap; }
+.ocv .ocv-prompt-version-switch button[aria-pressed="true"] { background:var(--wmd-bg-2); border-color:var(--wmd-border-strong); font-weight:600; }
+.ocv-prompt-pane > .ocv-prompt-version-toolbar { flex-wrap:wrap; justify-content:flex-end; }
+.ocv .ocv-prompt-empty { color:var(--wmd-text-2); }
 .ocv-prompt-pane h4 { margin:0; font-size:13px; }
 .ocv .ocv-prompt-row-content {
  height:clamp(180px,27vh,320px); min-height:0; box-sizing:border-box; overflow:auto;

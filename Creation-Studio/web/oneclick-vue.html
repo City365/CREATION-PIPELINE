@@ -87,13 +87,13 @@
  </div>
  <div class="ocv-prompt-table-scroll" tabindex="0" aria-label="分镜提示词对照">
   <table class="ocv-prompt-table">
-   <thead><tr><th scope="col">组号</th><th scope="col">分镜</th><th scope="col">转换稿</th><th scope="col">优化稿</th><th scope="col">操作</th></tr></thead>
+   <thead><tr><th scope="col">组号</th><th scope="col">分镜</th><th scope="col">标准稿</th><th scope="col">优化稿</th></tr></thead>
    <tbody>
     <template v-for="row in promptTable" :key="row.group.id">
-     <tr class="ocv-prompt-summary-row" :class="{expanded:expandedPromptRows.has(promptRowKey(row.group.id))}">
+     <tr v-if="!expandedPromptRows.has(promptRowKey(row.group.id))" class="ocv-prompt-summary-row">
       <th scope="row">
        <button class="ocv-prompt-row-toggle" type="button"
-        :aria-expanded="expandedPromptRows.has(promptRowKey(row.group.id))" @click="togglePromptRow(row.group.id)">
+        :id="'ocv-prompt-toggle-'+row.group.id" aria-expanded="false" @click="togglePromptRow(row.group.id)">
         <span class="ocv-prompt-chevron" aria-hidden="true"></span><strong>{{row.group.id}}</strong>
        </button>
        <small>{{row.group.duration}} 秒</small>
@@ -103,14 +103,17 @@
        <div v-if="row[field]" class="ocv-prompt-preview">{{promptPreview(row[field])}}</div>
        <span v-else class="ocv-muted">{{field==='result'?'待转换':'待优化'}}</span>
       </td>
-      <td><div class="ocv-prompt-row-actions">
-       <button :disabled="loading||!adoptedBoard" @click="convertPromptRows('result',row.group.id)">转换</button>
-       <button :disabled="loading||!adoptedBoard||!row.result" @click="convertPromptRows('optimized',row.group.id)">优化</button>
-      </div></td>
      </tr>
-     <tr v-if="expandedPromptRows.has(promptRowKey(row.group.id))" class="ocv-prompt-detail-row">
-      <td colspan="5">
-       <div class="ocv-prompt-detail" :style="{'--prompt-pane-count':1+Number(!!row.result)+Number(!!row.optimized)}">
+     <tr v-else class="ocv-prompt-detail-row">
+      <td colspan="4">
+       <div class="ocv-prompt-group-title">
+        <button class="ocv-prompt-row-toggle" type="button" :id="'ocv-prompt-toggle-'+row.group.id"
+         aria-expanded="true" @click="togglePromptRow(row.group.id)">
+         <span class="ocv-prompt-chevron" aria-hidden="true"></span><strong>{{row.group.id}}</strong>
+        </button>
+        <span>{{row.group.scene}} · {{row.group.duration}} 秒 · {{row.group.shots.length}} 镜</span>
+       </div>
+       <div class="ocv-prompt-detail">
         <section class="ocv-prompt-pane">
          <header><h4>分镜</h4></header>
          <div class="ocv-prompt-row-content ocv-prompt-board-content" tabindex="0" :aria-label="row.group.id+' 分镜'">
@@ -121,16 +124,25 @@
           </li></ol>
          </div>
         </section>
-        <template v-for="(label,field) in {result:'转换稿',optimized:'优化稿'}" :key="field">
-         <section v-if="row[field]" class="ocv-prompt-pane">
-          <header><h4>{{label}}</h4><div class="ocv-prompt-row-actions">
-           <button @click="copy(row[field])">复制</button>
-           <button v-if="field==='optimized'" :disabled="loading" @click="writePromptRows('result',[{id:row.group.id,prompt:row.optimized}])">采用此稿</button>
-          </div></header>
-          <textarea class="ocv-prompt-row-content" :value="row[field]" :disabled="loading" :aria-label="row.group.id+' '+label"
-           @change="writePromptRows(field,[{id:row.group.id,prompt:$event.target.value}])"></textarea>
-         </section>
-        </template>
+        <section class="ocv-prompt-pane">
+         <header class="ocv-prompt-version-toolbar">
+          <div class="ocv-prompt-version-switch" role="group" aria-label="提示词版本">
+           <button :aria-pressed="row.version==='result'" @click="selectPromptVersion(row.group.id,'result')">标准稿</button>
+           <button :aria-pressed="row.version==='optimized'" @click="selectPromptVersion(row.group.id,'optimized')">优化稿</button>
+          </div>
+          <div class="ocv-prompt-row-actions">
+           <button :disabled="!row[row.version]" @click="copy(row[row.version])">复制</button>
+           <button :disabled="loading||!adoptedBoard" @click="convertPromptRows('result',row.group.id)">转换</button>
+           <button :disabled="loading||!adoptedBoard||!row.result" @click="convertPromptRows('optimized',row.group.id)">优化</button>
+           <button v-if="row.version==='optimized'&&row.optimized" :disabled="loading"
+            @click="writePromptRows('result',[{id:row.group.id,prompt:row.optimized}]);selectPromptVersion(row.group.id,'result')">采用此稿</button>
+          </div>
+         </header>
+         <textarea v-if="row[row.version]" :key="row.version" class="ocv-prompt-row-content" :value="row[row.version]"
+          :disabled="loading" :aria-label="row.group.id+(row.version==='result'?' 标准稿':' 优化稿')"
+          @change="writePromptRows(row.version,[{id:row.group.id,prompt:$event.target.value}])"></textarea>
+         <div v-else class="ocv-prompt-row-content ocv-prompt-empty">{{row.version==='result'?'待转换':'待优化'}}</div>
+        </section>
        </div>
       </td>
      </tr>
