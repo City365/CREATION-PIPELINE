@@ -107,3 +107,11 @@
 .ocv .ocv-board-shot-row button { padding:4px 7px; white-space:nowrap; }
 .ocv-board-shot-editor { background:var(--wmd-bg-2); }
 .ocv-board-shot-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px; padding:4px; }
+
+.ocv .ocv-prompt-count { margin:0 0 8px; color:var(--muted); }
+.ocv-prompt-card-body { padding:0 12px 12px; overflow-wrap:anywhere; }
+.ocv .ocv-prompt-card-body p { margin:0 0 6px; white-space:pre-wrap; }
+.ocv-prompt-card-actions { display:flex; gap:8px; margin-bottom:8px; }
+.ocv-prompt-source-shots { margin:10px 0 0; padding-left:18px; }
+.ocv-prompt-source-shots li+li { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); }
+.ocv .ocv-prompt-raw,.ocv .ocv-prompt-group-editor { min-height:340px; }

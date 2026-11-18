@@ -79,7 +79,51 @@
   <div class="ocv-shared-advice"><label for="ocv-board-advice">用户建议</label><textarea id="ocv-board-advice" v-model="conversion.advice" :disabled="loading"></textarea></div>
  </div>
 </template>
-<template v-else-if="['script','prompts'].includes(tab)"><div class="ocv-convert-page ocv-convert-clean"><div class="ocv-shared-config"><label>模型<select :disabled="loading" v-model="conversion.model"><option value="">系统当前模型</option><option v-for="m in models" :value="m.id">{{m.label||m.model||m.id}}</option></select></label><label>转化技能<select :disabled="loading" v-model="conversion.skillId" aria-label="转化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><label>优化技能<select :disabled="loading" v-model="conversion.optimizeSkillId" aria-label="优化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><button :disabled="loading" @click="syncConversion">读取上一步</button><button :disabled="loading" @click="saveConversion">保存</button></div><div class="ocv-editor-columns"><section v-for="(label,key) in {input:'原文 / 上游输入',result:'转换结果',optimized:'调整结果'}" :key="key"><header><h3>{{label}}</h3><button @click="editingPane[key]=!editingPane[key]">{{editingPane[key]?'预览':'编辑'}}</button><button v-if="key==='optimized'" :disabled="loading" @click="swapConversion">互换</button><button v-if="key!=='input'" class="primary" :disabled="loading" @click="convertText(key==='optimized')">转换</button></header><textarea v-if="editingPane[key]" class="ocv-stage-text" :disabled="loading" :readonly="key==='input'&&tab==='prompts'&&workflowData.board?.format==='board-v1'" v-model="conversion[key]" :aria-label="label"></textarea><article v-else class="ocv-md-pane ask-md" v-html="renderContent(conversion[key])"></article></section></div><div class="ocv-shared-advice"><label for="ocv-user-advice">用户建议</label><textarea id="ocv-user-advice" :disabled="loading" v-model="conversion.advice" placeholder="输入本次要求；每次转换都会自动携带这段建议。"></textarea></div></div></template>
+<template v-else-if="tab==='prompts'"><div class="ocv-board-page ocv-prompt-review"><div class="ocv-shared-config"><label>模型<select :disabled="loading" v-model="conversion.model"><option value="">系统当前模型</option><option v-for="m in models" :value="m.id">{{m.label||m.model||m.id}}</option></select></label><label>转化技能<select :disabled="loading" v-model="conversion.skillId" aria-label="转化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><label>优化技能<select :disabled="loading" v-model="conversion.optimizeSkillId" aria-label="优化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><button :disabled="loading" @click="syncConversion">读取上一步</button><button :disabled="loading" @click="saveConversion">保存</button></div><div class="ocv-board-columns">
+ <section class="ocv-paper ocv-board-source">
+  <header><h3>上游分镜</h3><button v-if="!promptSource" :disabled="loading" @click="editingPane.input=!editingPane.input">{{editingPane.input?'预览':'编辑'}}</button></header>
+  <div v-if="promptSource" class="ocv-board-scroll">
+   <details v-for="group in promptSource.groups" :key="group.id" class="ocv-board-group">
+    <summary><strong>{{group.id}} · {{group.scene}}</strong><span>{{group.duration}} 秒 · {{group.shots.length}} 镜</span></summary>
+    <div class="ocv-prompt-card-body">
+     <p v-if="group.continuity">{{group.continuity}}</p>
+     <p v-if="group.details">{{group.details}}</p>
+     <ol class="ocv-prompt-source-shots"><li v-for="shot in group.shots" :key="shot.id"><strong>{{shot.id}} · {{shot.start}}–{{shot.end}} 秒</strong><p>{{shot.camera}}</p><p>{{shot.action}}</p><p v-if="shot.details">{{shot.details}}</p><p v-if="shot.sound">{{shot.sound}}</p></li></ol>
+    </div>
+   </details>
+  </div>
+  <textarea v-else-if="editingPane.input" v-model="conversion.input" :disabled="loading" aria-label="上游分镜"></textarea>
+  <article v-else class="ocv-md-pane ask-md" v-html="renderContent(conversion.input)"></article>
+ </section>
+ <section class="ocv-paper ocv-board-results">
+  <header>
+   <div class="ocv-segment" aria-label="提示词版本"><button v-for="(label,key) in {result:'转换稿',optimized:'优化稿'}" :class="{active:promptVersion===key}" :aria-pressed="promptVersion===key" @click="promptVersion=key;editedPrompt=null">{{label}}</button></div>
+   <button class="primary" :disabled="loading||!(promptVersion==='result'?conversion.input:conversion.result)" @click="convertText(promptVersion==='optimized')">{{promptVersion==='result'?'转换':'优化'}}</button>
+   <button :disabled="loading||!conversion.optimized" @click="swapConversion">互换</button>
+   <button :disabled="loading||!conversion[promptVersion]" @click="promptRaw=!promptRaw">{{promptRaw?'分组查看':'查看全文'}}</button>
+  </header>
+  <div class="ocv-board-scroll">
+   <textarea v-if="promptRaw" class="ocv-prompt-raw" v-model="conversion[promptVersion]" :disabled="loading" aria-label="提示词全文"></textarea>
+   <template v-else-if="promptGroups.length">
+    <p class="ocv-prompt-count">{{promptGroups.length}} 组</p>
+    <details v-for="(group,index) in promptGroups" :key="promptVersion+':'+index" class="ocv-board-group">
+     <summary><strong>{{promptSource?.groups[index]?.id||'第 '+(index+1)+' 组'}}<template v-if="group.scene"> · {{group.scene}}</template></strong><span v-if="group.duration">{{group.duration}}</span></summary>
+     <div class="ocv-prompt-card-body">
+      <div class="ocv-prompt-card-actions"><button :disabled="loading" @click="editedPrompt=editedPrompt===promptEditKey(index)?null:promptEditKey(index)">{{editedPrompt===promptEditKey(index)?'完成编辑':'编辑本组'}}</button><button @click="copy(group.body)">复制本组</button></div>
+      <textarea v-if="editedPrompt===promptEditKey(index)" class="ocv-prompt-group-editor" :value="group.body" :disabled="loading" @change="editPromptGroup(index,$event)" :aria-label="'第 '+(index+1)+' 组提示词'"></textarea>
+      <pre v-else>{{group.body}}</pre>
+     </div>
+    </details>
+   </template>
+   <pre v-else-if="conversion[promptVersion]">{{conversion[promptVersion]}}</pre>
+   <p v-else class="ocv-muted">{{promptVersion==='result'?'等待转换分镜':'等待优化转换稿'}}</p>
+  </div>
+ </section>
+</div>
+<div class="ocv-shared-advice"><label for="ocv-prompt-advice">用户建议</label><textarea id="ocv-prompt-advice" v-model="conversion.advice" :disabled="loading"></textarea></div>
+</div>
+</template>
+<template v-else-if="tab==='script'"><div class="ocv-convert-page ocv-convert-clean"><div class="ocv-shared-config"><label>模型<select :disabled="loading" v-model="conversion.model"><option value="">系统当前模型</option><option v-for="m in models" :value="m.id">{{m.label||m.model||m.id}}</option></select></label><label>转化技能<select :disabled="loading" v-model="conversion.skillId" aria-label="转化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><label>优化技能<select :disabled="loading" v-model="conversion.optimizeSkillId" aria-label="优化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><button :disabled="loading" @click="syncConversion">读取上一步</button><button :disabled="loading" @click="saveConversion">保存</button></div><div class="ocv-editor-columns"><section v-for="(label,key) in {input:'原文 / 上游输入',result:'转换结果',optimized:'调整结果'}" :key="key"><header><h3>{{label}}</h3><button @click="editingPane[key]=!editingPane[key]">{{editingPane[key]?'预览':'编辑'}}</button><button v-if="key==='optimized'" :disabled="loading" @click="swapConversion">互换</button><button v-if="key!=='input'" class="primary" :disabled="loading" @click="convertText(key==='optimized')">转换</button></header><textarea v-if="editingPane[key]" class="ocv-stage-text" :disabled="loading" :readonly="key==='input'&&tab==='prompts'&&workflowData.board?.format==='board-v1'" v-model="conversion[key]" :aria-label="label"></textarea><article v-else class="ocv-md-pane ask-md" v-html="renderContent(conversion[key])"></article></section></div><div class="ocv-shared-advice"><label for="ocv-user-advice">用户建议</label><textarea id="ocv-user-advice" :disabled="loading" v-model="conversion.advice" placeholder="输入本次要求；每次转换都会自动携带这段建议。"></textarea></div></div></template>
 <template v-else-if="tab==='json'">
  <div class="ocv-section-head"><h2>批量任务整理</h2><span></span><button :disabled="loading" @click="prepareJson">按技能 6 整理</button></div>
  <textarea class="ocv-json-editor" :disabled="loading" v-model="conversion.result" aria-label="参数 JSON"></textarea>
