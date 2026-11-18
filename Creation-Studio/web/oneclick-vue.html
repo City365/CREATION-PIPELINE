@@ -79,51 +79,57 @@
   <div class="ocv-shared-advice"><label for="ocv-board-advice">用户建议</label><textarea id="ocv-board-advice" v-model="conversion.advice" :disabled="loading"></textarea></div>
  </div>
 </template>
-<template v-else-if="tab==='prompts'"><div class="ocv-board-page ocv-prompt-review"><div class="ocv-shared-config"><label>模型<select :disabled="loading" v-model="conversion.model"><option value="">系统当前模型</option><option v-for="m in models" :value="m.id">{{m.label||m.model||m.id}}</option></select></label><label>转化技能<select :disabled="loading" v-model="conversion.skillId" aria-label="转化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><label>优化技能<select :disabled="loading" v-model="conversion.optimizeSkillId" aria-label="优化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><button :disabled="loading" @click="syncConversion">读取上一步</button><button :disabled="loading" @click="saveConversion">保存</button></div><div class="ocv-board-columns">
- <section class="ocv-paper ocv-board-source">
-  <header><h3>上游分镜</h3><button v-if="!promptSource" :disabled="loading" @click="editingPane.input=!editingPane.input">{{editingPane.input?'预览':'编辑'}}</button></header>
-  <div v-if="promptSource" class="ocv-board-scroll">
-   <details v-for="group in promptSource.groups" :key="group.id" class="ocv-board-group">
-    <summary><strong>{{group.id}} · {{group.scene}}</strong><span>{{group.duration}} 秒 · {{group.shots.length}} 镜</span></summary>
-    <div class="ocv-prompt-card-body">
-     <p v-if="group.continuity">{{group.continuity}}</p>
-     <p v-if="group.details">{{group.details}}</p>
-     <ol class="ocv-prompt-source-shots"><li v-for="shot in group.shots" :key="shot.id"><strong>{{shot.id}} · {{shot.start}}–{{shot.end}} 秒</strong><p>{{shot.camera}}</p><p>{{shot.action}}</p><p v-if="shot.details">{{shot.details}}</p><p v-if="shot.sound">{{shot.sound}}</p></li></ol>
-    </div>
-   </details>
-  </div>
-  <textarea v-else-if="editingPane.input" v-model="conversion.input" :disabled="loading" aria-label="上游分镜"></textarea>
-  <article v-else class="ocv-md-pane ask-md" v-html="renderContent(conversion.input)"></article>
+<template v-else-if="tab==='prompts'&&promptSource"><div class="ocv-board-page ocv-prompt-table-page"><div class="ocv-shared-config"><label>模型<select :disabled="loading" v-model="conversion.model"><option value="">系统当前模型</option><option v-for="m in models" :value="m.id">{{m.label||m.model||m.id}}</option></select></label><label>转化技能<select :disabled="loading" v-model="conversion.skillId" aria-label="转化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><label>优化技能<select :disabled="loading" v-model="conversion.optimizeSkillId" aria-label="优化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><button :disabled="loading" @click="saveConversion">保存</button></div>
+ <div class="ocv-prompt-toolbar">
+  <span>{{promptTable.filter(row=>row.result).length}} / {{promptTable.length}} 组已转换</span>
+  <button :disabled="loading||!adoptedBoard||!promptTable.some(row=>row.result)" @click="convertPromptRows('optimized')">一键优化</button>
+  <button class="primary" :disabled="loading||!adoptedBoard" @click="convertPromptRows('result')">一键转换</button>
+ </div>
+ <div class="ocv-prompt-table-scroll" tabindex="0" aria-label="分镜提示词对照">
+  <table class="ocv-prompt-table">
+   <thead><tr><th scope="col">组号</th><th scope="col">分镜</th><th scope="col">转换稿</th><th scope="col">优化稿</th><th scope="col">操作</th></tr></thead>
+   <tbody>
+    <tr v-for="row in promptTable" :key="row.group.id">
+     <th scope="row"><strong>{{row.group.id}}</strong><small>{{row.group.duration}} 秒</small></th>
+     <td><details><summary>{{row.group.scene||'查看分镜'}} <small>{{row.group.shots.length}} 镜</small></summary>
+      <p v-if="row.group.continuity">{{row.group.continuity}}</p><p v-if="row.group.details">{{row.group.details}}</p>
+      <ol class="ocv-prompt-source-shots"><li v-for="shot in row.group.shots" :key="shot.id">
+       <strong>{{shot.id}} · {{shot.start}}–{{shot.end}} 秒</strong>
+       <p>{{shot.camera}}</p><p>{{shot.action}}</p><p v-if="shot.details">{{shot.details}}</p><p v-if="shot.sound">{{shot.sound}}</p>
+      </li></ol>
+     </details></td>
+     <td v-for="(label,field) in {result:'转换稿',optimized:'优化稿'}" :key="field">
+      <details v-if="row[field]"><summary>{{promptPreview(row[field])}}</summary>
+       <textarea :value="row[field]" :disabled="loading" :aria-label="row.group.id+' '+label"
+        @change="writePromptRows(field,[{id:row.group.id,prompt:$event.target.value}])"></textarea>
+       <div class="ocv-prompt-row-actions">
+        <button @click="copy(row[field])">复制</button>
+        <button v-if="field==='optimized'" :disabled="loading" @click="writePromptRows('result',[{id:row.group.id,prompt:row.optimized}])">采用此稿</button>
+       </div>
+      </details>
+      <span v-else class="ocv-muted">{{field==='result'?'待转换':'待优化'}}</span>
+     </td>
+     <td><div class="ocv-prompt-row-actions">
+      <button :disabled="loading||!adoptedBoard" @click="convertPromptRows('result',row.group.id)">转换</button>
+      <button :disabled="loading||!adoptedBoard||!row.result" @click="convertPromptRows('optimized',row.group.id)">优化</button>
+     </div></td>
+    </tr>
+   </tbody>
+  </table>
+ </div>
+ <details v-if="promptRows.result===null||promptRows.optimized===null||conversion.legacyResult||conversion.legacyOptimized" class="ocv-prompt-legacy">
+  <summary>查看历史原稿</summary>
+  <pre v-if="promptRows.result===null||conversion.legacyResult">{{conversion.legacyResult||conversion.result}}</pre>
+  <pre v-if="promptRows.optimized===null||conversion.legacyOptimized">{{conversion.legacyOptimized||conversion.optimized}}</pre>
+ </details>
+ <section v-if="promptStream" class="ocv-prompt-stream" aria-label="模型流式输出">
+  <strong role="status">{{promptStream.id||'批量'}} · {{promptStream.field==='result'?'转换':'优化'}}中</strong>
+  <pre v-if="promptStream.content">{{promptStream.content}}</pre>
  </section>
- <section class="ocv-paper ocv-board-results">
-  <header>
-   <div class="ocv-segment" aria-label="提示词版本"><button v-for="(label,key) in {result:'转换稿',optimized:'优化稿'}" :class="{active:promptVersion===key}" :aria-pressed="promptVersion===key" @click="promptVersion=key;editedPrompt=null">{{label}}</button></div>
-   <button class="primary" :disabled="loading||!(promptVersion==='result'?conversion.input:conversion.result)" @click="convertText(promptVersion==='optimized')">{{promptVersion==='result'?'转换':'优化'}}</button>
-   <button :disabled="loading||!conversion.optimized" @click="swapConversion">互换</button>
-   <button :disabled="loading||!conversion[promptVersion]" @click="promptRaw=!promptRaw">{{promptRaw?'分组查看':'查看全文'}}</button>
-  </header>
-  <div class="ocv-board-scroll">
-   <textarea v-if="promptRaw" class="ocv-prompt-raw" v-model="conversion[promptVersion]" :disabled="loading" aria-label="提示词全文"></textarea>
-   <template v-else-if="promptGroups.length">
-    <p class="ocv-prompt-count">{{promptGroups.length}} 组</p>
-    <details v-for="(group,index) in promptGroups" :key="promptVersion+':'+index" class="ocv-board-group">
-     <summary><strong>{{promptSource?.groups[index]?.id||'第 '+(index+1)+' 组'}}<template v-if="group.scene"> · {{group.scene}}</template></strong><span v-if="group.duration">{{group.duration}}</span></summary>
-     <div class="ocv-prompt-card-body">
-      <div class="ocv-prompt-card-actions"><button :disabled="loading" @click="editedPrompt=editedPrompt===promptEditKey(index)?null:promptEditKey(index)">{{editedPrompt===promptEditKey(index)?'完成编辑':'编辑本组'}}</button><button @click="copy(group.body)">复制本组</button></div>
-      <textarea v-if="editedPrompt===promptEditKey(index)" class="ocv-prompt-group-editor" :value="group.body" :disabled="loading" @change="editPromptGroup(index,$event)" :aria-label="'第 '+(index+1)+' 组提示词'"></textarea>
-      <pre v-else>{{group.body}}</pre>
-     </div>
-    </details>
-   </template>
-   <pre v-else-if="conversion[promptVersion]">{{conversion[promptVersion]}}</pre>
-   <p v-else class="ocv-muted">{{promptVersion==='result'?'等待转换分镜':'等待优化转换稿'}}</p>
-  </div>
- </section>
-</div>
-<div class="ocv-shared-advice"><label for="ocv-prompt-advice">用户建议</label><textarea id="ocv-prompt-advice" v-model="conversion.advice" :disabled="loading"></textarea></div>
+ <div class="ocv-shared-advice"><label for="ocv-prompt-advice">用户建议</label><textarea id="ocv-prompt-advice" v-model="conversion.advice" :disabled="loading"></textarea></div>
 </div>
 </template>
-<template v-else-if="tab==='script'"><div class="ocv-convert-page ocv-convert-clean"><div class="ocv-shared-config"><label>模型<select :disabled="loading" v-model="conversion.model"><option value="">系统当前模型</option><option v-for="m in models" :value="m.id">{{m.label||m.model||m.id}}</option></select></label><label>转化技能<select :disabled="loading" v-model="conversion.skillId" aria-label="转化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><label>优化技能<select :disabled="loading" v-model="conversion.optimizeSkillId" aria-label="优化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><button :disabled="loading" @click="syncConversion">读取上一步</button><button :disabled="loading" @click="saveConversion">保存</button></div><div class="ocv-editor-columns"><section v-for="(label,key) in {input:'原文 / 上游输入',result:'转换结果',optimized:'调整结果'}" :key="key"><header><h3>{{label}}</h3><button @click="editingPane[key]=!editingPane[key]">{{editingPane[key]?'预览':'编辑'}}</button><button v-if="key==='optimized'" :disabled="loading" @click="swapConversion">互换</button><button v-if="key!=='input'" class="primary" :disabled="loading" @click="convertText(key==='optimized')">转换</button></header><textarea v-if="editingPane[key]" class="ocv-stage-text" :disabled="loading" :readonly="key==='input'&&tab==='prompts'&&workflowData.board?.format==='board-v1'" v-model="conversion[key]" :aria-label="label"></textarea><article v-else class="ocv-md-pane ask-md" v-html="renderContent(conversion[key])"></article></section></div><div class="ocv-shared-advice"><label for="ocv-user-advice">用户建议</label><textarea id="ocv-user-advice" :disabled="loading" v-model="conversion.advice" placeholder="输入本次要求；每次转换都会自动携带这段建议。"></textarea></div></div></template>
+<template v-else-if="tab==='script'||tab==='prompts'"><div class="ocv-convert-page ocv-convert-clean"><div class="ocv-shared-config"><label>模型<select :disabled="loading" v-model="conversion.model"><option value="">系统当前模型</option><option v-for="m in models" :value="m.id">{{m.label||m.model||m.id}}</option></select></label><label>转化技能<select :disabled="loading" v-model="conversion.skillId" aria-label="转化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><label>优化技能<select :disabled="loading" v-model="conversion.optimizeSkillId" aria-label="优化技能"><option value="">选择技能</option><option v-for="s in skillOptions" :value="s.id">{{s.name}}</option></select></label><button :disabled="loading" @click="syncConversion">读取上一步</button><button :disabled="loading" @click="saveConversion">保存</button></div><div class="ocv-editor-columns"><section v-for="(label,key) in {input:'原文 / 上游输入',result:'转换结果',optimized:'调整结果'}" :key="key"><header><h3>{{label}}</h3><button @click="editingPane[key]=!editingPane[key]">{{editingPane[key]?'预览':'编辑'}}</button><button v-if="key==='optimized'" :disabled="loading" @click="swapConversion">互换</button><button v-if="key!=='input'" class="primary" :disabled="loading" @click="convertText(key==='optimized')">转换</button></header><textarea v-if="editingPane[key]" class="ocv-stage-text" :disabled="loading" :readonly="key==='input'&&tab==='prompts'&&workflowData.board?.format==='board-v1'" v-model="conversion[key]" :aria-label="label"></textarea><article v-else class="ocv-md-pane ask-md" v-html="renderContent(conversion[key])"></article></section></div><div class="ocv-shared-advice"><label for="ocv-user-advice">用户建议</label><textarea id="ocv-user-advice" :disabled="loading" v-model="conversion.advice" placeholder="输入本次要求；每次转换都会自动携带这段建议。"></textarea></div></div></template>
 <template v-else-if="tab==='json'">
  <div class="ocv-section-head"><h2>批量任务整理</h2><span></span><button :disabled="loading" @click="prepareJson">按技能 6 整理</button></div>
  <textarea class="ocv-json-editor" :disabled="loading" v-model="conversion.result" aria-label="参数 JSON"></textarea>
@@ -158,7 +164,7 @@
   </article>
  </div>
 </template>
-<template v-else-if="tab==='script'"><div class="ocv-section-head"><div><h2>剧本</h2><p>{{scenes.length}} 场 · {{episode.title}}</p></div><span></span><button @click="edit()">编辑原文</button></div><div class="ocv-script-layout"><nav class="ocv-scene-nav"><button v-for="s in scenes" @click="$el.querySelector('[data-scene-id='+s.id+']').scrollIntoView({block:'start',behavior:'smooth'})">{{s.id.split('-').pop()}} {{s.place}}</button></nav><article class="ocv-paper ocv-script"><h1>{{episode.title}}</h1><section v-for="s in scenes" :data-scene-id="s.id"><h3>{{s.id}}　{{s.space}} · {{s.place}} · {{s.time}}</h3><div v-for="b in s.blocks" :class="['ocv-block',b.k]"><template v-if="b.k==='line'"><b>{{b.tag?'['+b.tag+'] ':''}}{{b.who}}{{b.paren?'（'+b.paren+'）':''}}</b><p>{{b.text}}</p></template><p v-else>{{b.text}}</p></div></section></article></div></template>
+<template v-else-if="tab==='script'||tab==='prompts'"><div class="ocv-section-head"><div><h2>剧本</h2><p>{{scenes.length}} 场 · {{episode.title}}</p></div><span></span><button @click="edit()">编辑原文</button></div><div class="ocv-script-layout"><nav class="ocv-scene-nav"><button v-for="s in scenes" @click="$el.querySelector('[data-scene-id='+s.id+']').scrollIntoView({block:'start',behavior:'smooth'})">{{s.id.split('-').pop()}} {{s.place}}</button></nav><article class="ocv-paper ocv-script"><h1>{{episode.title}}</h1><section v-for="s in scenes" :data-scene-id="s.id"><h3>{{s.id}}　{{s.space}} · {{s.place}} · {{s.time}}</h3><div v-for="b in s.blocks" :class="['ocv-block',b.k]"><template v-if="b.k==='line'"><b>{{b.tag?'['+b.tag+'] ':''}}{{b.who}}{{b.paren?'（'+b.paren+'）':''}}</b><p>{{b.text}}</p></template><p v-else>{{b.text}}</p></div></section></article></div></template>
 <template v-else-if="tab==='settings'"><div class="ocv-section-head"><div><h2>视觉设定</h2><p>人物、造型、地点和道具</p></div><span></span><button @click="edit()">编辑原文</button></div><div class="ocv-settings"><section class="ocv-paper" v-for="s in episode.settings?.items"><small>{{s.cat||s.kind||s.category}}</small><h3>{{s.name||s.title}}</h3><p v-for="line in s.desc">{{line}}</p><p v-for="(value,key) in s.fields"><b>{{key}}：</b>{{value}}</p><p v-if="s.lock"><b>连续性：</b>{{typeof s.lock==='string'?s.lock:s.lock.face||s.lock.text}}</p></section></div></template>
 <template v-else-if="tab==='board'"><div class="ocv-section-head"><div><h2>分镜</h2><p>{{shots.length}} 镜 · {{total}} 秒 · {{scenes.length}} 场</p></div><span></span><div class="ocv-segment"><button :class="{active:layout==='cards'}" @click="layout='cards'">卡片</button><button :class="{active:layout==='list'}" @click="layout='list'">列表</button></div><button @click="edit()">编辑原文</button></div><section class="ocv-paper ocv-blocking" v-for="block in episode.board?.blocking"><h3>场景站位 · {{block.scene}} · {{block.place}}</h3><p v-for="row in block.rows"><b>{{row[0]}}：</b>{{row[1]}}</p></section><div class="ocv-summary ocv-four"><div><label>总时长</label><b>{{total}} <small>秒</small></b></div><div><label>平均镜长</label><b>{{avg}} <small>秒</small></b></div><div><label>近景类</label><b>{{closeShare}}<small>%</small></b></div><div><label>场次</label><b>{{scenes.length}} <small>场</small></b></div></div><section class="ocv-paper ocv-rhythm"><div class="ocv-section-head"><h3>节奏条</h3><p>宽度 = 时长，颜色 = 景别；点一格查看该镜</p></div><div class="ocv-strip"><button v-for="s in shots" :style="{flex:s.sec||1}" :class="scaleClass(s)" :title="s.title+' · '+s.sec+'秒'" @click="selected=s">{{shotNumber(s)}}</button></div><p class="ocv-muted">远景 / 全景　中景　近景 / 特写</p></section><div class="ocv-scene-filters"><button @click="scene=''" :class="{active:!scene}">全部</button><button v-for="s in scenes" @click="scene=s.id" :class="{active:scene===s.id}">{{s.id.split('-').pop()}} {{s.place}}</button></div><div v-if="layout==='cards'" class="ocv-shots"><button v-for="s in filtered" class="ocv-paper ocv-shot" @click="selected=s"><div class="ocv-shot-placeholder"><svg viewBox="0 0 90 140" aria-hidden="true"><circle cx="45" cy="38" r="12"/><path d="M22 100V78Q22 54 45 54T68 78V100Z"/></svg><small>{{s.scale||'景别未写'}}</small><b>{{s.sec}}s</b></div><div><header><small>{{s.n}}</small><h3>{{s.title}}</h3></header><div class="ocv-pills"><span>{{s.scale||'未写景别'}}</span><span>{{s.moveKind||'运镜未写'}}</span><span>{{s.sec}} 秒</span></div><dl><dt>起</dt><dd>{{s.start}}</dd><dt>动</dt><dd>{{s.action}}</dd><dt>终</dt><dd>{{s.end}}</dd></dl><p class="ocv-sound">声音 · {{s.sound||'未写'}}</p></div></button></div><div v-else class="ocv-paper ocv-table-wrap"><table><thead><tr><th>镜号</th><th>标题</th><th>时长</th><th>景别 / 运镜</th><th>起始 → 结束</th><th>声音</th></tr></thead><tbody><tr v-for="s in filtered" tabindex="0" @click="selected=s" @keydown.enter="selected=s"><td>{{s.n}}</td><td>{{s.title}}</td><td>{{s.sec}}s</td><td>{{s.scale}} / {{s.moveKind}}</td><td>{{s.start}} → {{s.end}}</td><td>{{s.sound}}</td></tr></tbody></table></div></template>
 <template v-else-if="tab==='prompts'"><div class="ocv-section-head"><div><h2>生成提示词</h2><p>保留原文，按镜头与资产关联</p></div><span></span><button @click="edit()">编辑原文</button></div><div class="ocv-segment"><button :class="{active:promptTab==='video'}" @click="goStep('video')">视频提示词 {{episode.videoPrompts?.length||0}}</button><button :class="{active:promptTab==='image'}" @click="goStep('image')">图片提示词 {{episode.imagePrompts?.length||0}}</button></div><section v-for="p in prompts" class="ocv-paper ocv-prompt"><div class="ocv-section-head"><div><small>{{p.id}}</small><h3>{{p.title}}</h3><p>{{p.sec?p.sec+' 秒 · ':''}}{{p.mode||p.use}}</p></div><span></span><button @click="copy(p.prompt)">复制提示词</button></div><pre>{{p.prompt}}</pre></section></template>

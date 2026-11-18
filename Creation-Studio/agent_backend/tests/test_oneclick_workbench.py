@@ -227,3 +227,70 @@ def test_chapter_split_keeps_prose_starting_with_section_number():
     chapters = split_text(source)
     assert len(chapters) == 2
     assert '第三节对上。' in chapters[0]
+
+
+def test_prompt_rows_use_full_adopted_board_and_validate_targets(desk, monkeypatch):
+    import json
+    from starlette.responses import StreamingResponse
+    from app import main
+
+    client, cid = desk
+    path = '/agent/oneclick/workflow/EP001'
+    url = path + '?creation=' + cid
+    groups = [{
+        'id': group_id, 'scene': scene, 'duration': duration, 'continuity': '', 'details': '',
+        'shots': [{'id': 'S01', 'start': 0, 'end': duration, 'camera': '', 'action': scene,
+                   'sound': '', 'details': ''}],
+    } for group_id, scene, duration in [('G01', '雨夜来信', 5), ('G02', '车站赴约', 8)]]
+    board = json.dumps({'version': 1, 'groups': groups}, ensure_ascii=False)
+
+    def save(stage, values):
+        return client.put(url, json={'stage': stage, 'version': client.get(url).json()['version'],
+                                     'values': values})
+
+    assert save('board', {'format': 'board-v1', 'result': board, 'adopted': 'result',
+                          'adoptedContent': board}).status_code == 200
+    calls = []
+    rows = [{'id': group['id'], 'prompt': '场景：' + group['scene']} for group in groups]
+
+    def document(items):
+        return json.dumps({'version': 1, 'groups': items}, ensure_ascii=False)
+
+    replies = iter([rows[:1], rows[::-1], rows[:1], rows])
+    monkeypatch.setattr(main.store, 'save', lambda *_: None)
+
+    async def execute(req, *_):
+        calls.append(req.text)
+        value = document(next(replies))
+
+        async def frames():
+            for payload in [{'type': 'delta', 'text': value}, {'type': 'done'}]:
+                yield 'data: ' + json.dumps(payload) + '\n\n'
+
+        return StreamingResponse(frames())
+
+    monkeypatch.setattr(main, 'execute_chat', execute)
+    convert = path + '/convert?stream=true&creation=' + cid
+    for index, (ids, optimize) in enumerate([(['G01'], False), ([], False), (['G01'], True), (['G01'], False)]):
+        response = client.post(convert, json={'stage': 'prompts', 'input': '伪造单组',
+            'prompt_group_ids': ids, 'optimize': optimize, 'prompt_draft': document(rows) if optimize else ''})
+        assert response.status_code == 200, response.text
+        events = [json.loads(line) for line in response.text.splitlines()]
+        assert board in calls[-1] and '伪造单组' not in calls[-1]
+        assert ('待优化的提示词 JSON' in calls[-1]) == optimize
+        if index == 3:
+            assert 'error' in events[-1]
+        else:
+            assert events[-1] == {'done': True}
+    assert client.post(convert, json={'stage': 'prompts', 'input': '', 'prompt_group_ids': ['G99']}).status_code == 422
+
+    values = {'format': 'prompt-rows-v1', 'result': document(rows[:1]), 'optimized': document(rows[:1])}
+    batch_url = path + '/batch?creation=' + cid
+    assert save('prompts', values).status_code == 200
+    assert client.post(batch_url).status_code == 422
+    values['result'] = document(rows[::-1])
+    assert save('prompts', values).status_code == 200
+    assert client.get(url).json()['values']['prompts'] == values
+    batch = client.post(batch_url)
+    assert batch.status_code == 200, batch.text
+    assert [item['duration'] for item in batch.json()['items']] == [5, 8]

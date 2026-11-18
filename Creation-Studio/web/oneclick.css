@@ -108,10 +108,24 @@
 .ocv-board-shot-editor { background:var(--wmd-bg-2); }
 .ocv-board-shot-fields { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px 12px; padding:4px; }
 
-.ocv .ocv-prompt-count { margin:0 0 8px; color:var(--muted); }
-.ocv-prompt-card-body { padding:0 12px 12px; overflow-wrap:anywhere; }
-.ocv .ocv-prompt-card-body p { margin:0 0 6px; white-space:pre-wrap; }
-.ocv-prompt-card-actions { display:flex; gap:8px; margin-bottom:8px; }
-.ocv-prompt-source-shots { margin:10px 0 0; padding-left:18px; }
+.ocv-prompt-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px; }
+.ocv-prompt-toolbar > span { margin-right:auto; color:var(--wmd-text-2); font-variant-numeric:tabular-nums; }
+.ocv-prompt-table-scroll { max-height:clamp(320px,56vh,840px); overflow:auto; border:1px solid var(--line); border-radius:8px; }
+.ocv .ocv-prompt-table { min-width:650px; table-layout:fixed; font-size:13px; }
+.ocv-prompt-table thead th { position:sticky; top:0; z-index:1; }
+.ocv-prompt-table th:first-child { width:72px; }
+.ocv-prompt-table th:last-child { width:134px; }
+.ocv-prompt-table tbody th { background:transparent; font-variant-numeric:tabular-nums; }
+.ocv-prompt-table tbody tr { cursor:default; }
+.ocv-prompt-table tbody tr:last-child > * { border-bottom:0; }
+.ocv-prompt-table small { display:block; color:var(--wmd-text-2); margin-top:3px; }
+.ocv-prompt-table summary { cursor:pointer; overflow-wrap:anywhere; }
+.ocv-prompt-table details:not([open]) summary { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.ocv .ocv-prompt-table details p { white-space:pre-wrap; margin:6px 0; }
+.ocv .ocv-prompt-table textarea { display:block; min-height:220px; margin:8px 0; line-height:1.55; }
+.ocv-prompt-row-actions { display:flex; flex-wrap:wrap; gap:5px; }
+.ocv .ocv-prompt-row-actions button { padding:5px 8px; }
+.ocv-prompt-source-shots { margin:8px 0 0; padding-left:18px; }
 .ocv-prompt-source-shots li+li { margin-top:8px; padding-top:8px; border-top:1px solid var(--line); }
-.ocv .ocv-prompt-raw,.ocv .ocv-prompt-group-editor { min-height:340px; }
+.ocv-prompt-legacy,.ocv-prompt-stream { padding:10px; border:1px solid var(--line); border-radius:6px; margin-top:8px; }
+.ocv .ocv-prompt-stream pre,.ocv .ocv-prompt-legacy pre { max-height:180px; overflow:auto; }

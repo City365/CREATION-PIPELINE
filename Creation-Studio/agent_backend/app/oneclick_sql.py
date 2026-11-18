@@ -161,6 +161,32 @@ def parse_board(text):
         raise HTTPException(422, '分镜 JSON 无效，请检查组号、镜号、字段和连续时长') from None
 
 
+class WorkflowConvert(Convert):
+    prompt_group_ids: list[str] | None = Field(default=None, max_length=1000)
+    prompt_draft: str = Field(default='', max_length=200000)
+
+
+def parse_prompt_rows(source, expected_ids=None):
+    try:
+        doc = json.loads(source)
+        rows = doc['groups']
+        if type(doc['version']) is not int or doc['version'] != 1 or not isinstance(rows, list):
+            raise ValueError()
+        ids = set()
+        for row in rows:
+            group_id, prompt = row['id'], row['prompt']
+            if (set(row) != {'id', 'prompt'} or not isinstance(group_id, str)
+                    or not group_id.strip() or group_id in ids
+                    or not isinstance(prompt, str) or not prompt.strip()):
+                raise ValueError()
+            ids.add(group_id)
+        if expected_ids is not None and ids != set(expected_ids):
+            raise ValueError()
+        return rows
+    except (ValueError, KeyError, TypeError):
+        raise HTTPException(422, '提示词 JSON 无效，或返回的分镜组与本次请求不一致') from None
+
+
 def selected_standard_prompt_skill(skill):
     return skill in ('plugin:dir:5-分镜剧本转分镜提示词', '5-分镜剧本转分镜提示词')
 
@@ -303,6 +329,10 @@ def router_for(project_dependency):
             db.execute('BEGIN IMMEDIATE')
             current=workflow_of(db,creation,eid)
             if current['version']!=body.version:raise HTTPException(409,'记录已更新，请重新打开该集')
+            if body.stage == 'prompts' and body.values.get('format') == 'prompt-rows-v1':
+                for field in ('result', 'optimized'):
+                    if body.values.get(field):
+                        parse_prompt_rows(body.values[field])
             if body.stage == 'board' and body.values.get('format') == 'board-v1':
                 for field in ('result', 'optimized'):
                     if body.values.get(field):
@@ -333,19 +363,38 @@ def router_for(project_dependency):
         source = workflow['documents'].get('prompts', '')
         if not source.strip():
             raise HTTPException(422, '请先保存分镜视频提示词')
+        if workflow['values'].get('prompts', {}).get('format') == 'prompt-rows-v1':
+            rows = {row['id']: row['prompt'] for row in parse_prompt_rows(source)}
+            groups = parse_board(workflow['documents'].get('board', ''))['groups']
+            if set(rows) != {group['id'] for group in groups}:
+                raise HTTPException(422, '请完成当前采用分镜的全部提示词并保存')
+            source = '\n'.join(
+                f"_::~OUTPUT_START::~_\n时长：{group['duration']}秒\n{rows[group['id']]}\n_::~OUTPUT_END::~_"
+                for group in groups
+            )
         return build_batch(source, project_files.project_root(project), eid, settings)
 
     @router.post('/workflow/{eid}/convert')
-    async def convert(eid:str,body:Convert,project=Depends(project_dependency),creation:str='',stream:bool=False,structured:bool=False,authorization:str|None=Header(default=None)):
+    async def convert(eid:str,body:WorkflowConvert,project=Depends(project_dependency),creation:str='',stream:bool=False,structured:bool=False,authorization:str|None=Header(default=None)):
+        row_request = body.stage == 'prompts' and body.prompt_group_ids is not None
         with database(project) as db:
             episode(db,creation,eid)
-            if body.stage == 'prompts' and not body.optimize:
+            if body.stage == 'prompts' and (row_request or not body.optimize):
                 workflow = workflow_of(db,creation,eid)
-                if workflow['values'].get('board', {}).get('format') == 'board-v1':
+                if row_request or workflow['values'].get('board', {}).get('format') == 'board-v1':
                     adopted = workflow['documents'].get('board', '')
                     if not adopted.strip():
                         raise HTTPException(422, '请先在分镜步骤采用一个版本')
                     body = body.model_copy(update={'input': adopted})
+        if row_request:
+            board_ids = [group['id'] for group in parse_board(body.input)['groups']]
+            target_ids = body.prompt_group_ids or board_ids
+            if len(target_ids) != len(set(target_ids)) or not set(target_ids).issubset(board_ids):
+                raise HTTPException(422, '目标分镜组无效')
+            if body.optimize:
+                draft_ids = {row['id'] for row in parse_prompt_rows(body.prompt_draft)}
+                if not set(target_ids).issubset(draft_ids):
+                    raise HTTPException(422, '请先生成目标分镜组的转换稿')
         if body.stage not in ('script','board','prompts'):raise HTTPException(422,'步骤不可转换')
         if not body.input.strip():raise HTTPException(422,'请先填写输入')
         from app.models.factory import create_chat_model, resolve_model
@@ -360,15 +409,23 @@ def router_for(project_dependency):
         instruction={'script':'将小说改编为逐场剧本，保留事实、对白和因果。','board':'将剧本转为逐镜分镜，明确时长、动作、声音和连续性。','prompts':'将分镜规范为逐镜视频提示词，保留镜号和时长。'}[body.stage]
         if body.stage == 'board' and structured:
             instruction += chr(10) + BOARD_FORMAT
-        if body.stage == 'prompts' and selected_standard_prompt_skill(body.skill):
+        if row_request:
+            instruction += (' 完整采用版分镜 JSON 是整集上下文，阅读所有组以保持剧情、人物及场景连续。'
+                            '仅返回以下组：' + json.dumps(target_ids, ensure_ascii=False)
+                            + '。目标组与 JSON 封装要求优先于技能和用户建议中的范围与封装指示。'
+                            '只输出合法 JSON，格式 {"version":1,"groups":[{"id":"组号","prompt":"完整视频提示词正文"}]}。'
+                            '每组只出现一次。prompt 字符串保留技能要求的正文和换行，不加 OUTPUT 或 RECORD 标记。')
+        elif body.stage == 'prompts' and selected_standard_prompt_skill(body.skill):
             instruction += ' 每个视频生成组分别使用技能规定的 OUTPUT_START 和 OUTPUT_END 标记，组内写明时长，供技能 6 逐组解析。'
         messages = [{'role':'system','content':instruction+' 所选技能：'+guidance},{'role':'user','content':('调整已有结果。' if body.optimize else '执行转换。')+'用户建议：'+body.advice+'\n材料：\n'+body.input}]
+        if row_request and body.optimize:
+            messages[1]['content'] += '\n待优化的提示词 JSON：\n' + body.prompt_draft
         if stream:
             from app.main import ChatRequest, execute_chat, store
 
             class WorkbenchRequest(ChatRequest):
                 # Workbench inputs include full upstream documents and revision notes.
-                text: str = Field(min_length=1, max_length=222000)
+                text: str = Field(min_length=1, max_length=430000)
                 workbench_text_only: bool = True
 
             effort = None
@@ -384,7 +441,7 @@ def router_for(project_dependency):
             title = ('优化' if body.optimize else '转换') + ' · ' + eid + ' · ' + body.stage
             req = WorkbenchRequest(
                 session_id=session_id, client_request_id=session_id,
-                text=instruction + (' 请直接输出 JSON。' if body.stage == 'board' and structured else ' 请直接输出本步骤的 Markdown 正文。')
+                text=instruction + (' 请直接输出 JSON。' if row_request or (body.stage == 'board' and structured) else ' 请直接输出本步骤的 Markdown 正文。')
                      + chr(10) + messages[1]['content'],
                 model_id=body.model or None, permission='readonly', reasoning_effort=effort,
                 skill=(selected['name'] if body.skill else '')[:100],
@@ -431,6 +488,12 @@ def router_for(project_dependency):
                         except HTTPException as exc:
                             yield event(error=exc.detail)
                             return
+                    if row_request:
+                        try:
+                            parse_prompt_rows(answer, target_ids)
+                        except HTTPException as exc:
+                            yield event(error=exc.detail)
+                            return
                     yield event(done=True)
                 else:
                     yield event(error='智能体未完成正文输出，请查看对应执行记录')
@@ -443,6 +506,8 @@ def router_for(project_dependency):
             content=response.content
             if isinstance(content,list):content='\n'.join(x.get('text','') for x in content if isinstance(x,dict))
             if not isinstance(content,str) or not content.strip():raise HTTPException(502,'模型未返回正文，请重试或检查模型配置')
+            if row_request:
+                parse_prompt_rows(content, target_ids)
             return {'content':content}
         except HTTPException:raise
         except ValueError:raise HTTPException(422,'所选模型不可用，请检查模型配置')
