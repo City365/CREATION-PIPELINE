@@ -111,6 +111,9 @@
 .ocv-prompt-toolbar { display:flex; flex-wrap:wrap; align-items:center; gap:8px; margin-bottom:10px; }
 .ocv-prompt-toolbar > span { margin-right:auto; color:var(--wmd-text-2); font-variant-numeric:tabular-nums; }
 .ocv-prompt-table-scroll { max-height:clamp(320px,56vh,840px); overflow:auto; border:1px solid var(--line); background:#fff; }
+@media(min-width:961px) {
+ .ocv-prompt-table-page > .ocv-prompt-table-scroll { flex:1 1 0; min-height:0; max-height:none; }
+}
 .ocv .ocv-prompt-table { min-width:650px; table-layout:fixed; font-size:13px; color:#000; }
 .ocv .ocv-prompt-table :is(td,th) { background:#fff; color:#000; border-bottom:1px solid var(--line); }
 .ocv .ocv-prompt-table :is(td,th) + :is(td,th) { border-left:1px solid var(--line); }
@@ -122,14 +125,14 @@
 .ocv-prompt-table small { display:block; margin-top:3px; }
 .ocv .ocv-prompt-detail-row > td { padding:0; }
 .ocv-prompt-pane { min-width:0; }
-.ocv-prompt-pane > header { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:43px; padding:4px 12px; border-bottom:1px solid var(--line); }
+.ocv-prompt-pane > header { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:43px; padding:4px 12px; border-bottom:1px dashed var(--line); }
 .ocv .ocv-prompt-table button { background:#fff; color:#000; border-color:var(--wmd-border-strong); }
 .ocv .ocv-prompt-version-switch { padding:5px 8px; white-space:nowrap; }
 .ocv-prompt-version-switch .active { font-weight:700; text-decoration:underline; }
 .ocv-prompt-pane > .ocv-prompt-version-toolbar { flex-wrap:wrap; justify-content:flex-end; }
 .ocv-prompt-pane h4 { margin:0; font-size:13px; }
 .ocv .ocv-prompt-row-content {
- height:clamp(180px,27vh,320px); min-height:0; box-sizing:border-box; overflow:auto;
+ height:calc(clamp(180px,27vh,320px) + 20px); min-height:0; box-sizing:border-box; overflow:auto;
  margin:0; padding:12px; border:0; border-radius:0; background:#fff;
  color:#000; scrollbar-color:#555 #fff; font:inherit; line-height:1.65; text-align:left;
 }
