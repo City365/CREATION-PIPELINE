@@ -135,3 +135,21 @@ def test_model_errors_are_safe_and_actionable(desk, monkeypatch, kind, status):
                json={'stage': 'script', 'input': '输入'})
     assert r.status_code == status
     assert 'secret-value' not in r.text
+
+
+def test_conversion_stream_emits_deltas_and_completion(desk, monkeypatch):
+    import json
+    from app.models import factory
+
+    class Model:
+        async def astream(self, messages):
+            for content in ('第一段', [{'type': 'text', 'text': '第二段'}]):
+                yield type('Chunk', (), {'content': content})()
+
+    monkeypatch.setattr(factory, 'create_chat_model', lambda _: Model())
+    client, cid = desk
+    response = client.post('/agent/oneclick/workflow/EP001/convert?stream=true&creation=' + cid,
+                           json={'stage': 'script', 'input': '测试原文'})
+    assert response.headers['content-type'].startswith('application/x-ndjson')
+    assert [json.loads(line) for line in response.text.splitlines()] == [
+        {'delta': '第一段'}, {'delta': '第二段'}, {'done': True}]

@@ -66,7 +66,49 @@ const conversion=computed(()=>workflowData.value[tab.value]||{});
 function taskId(row){const title=data.value?.series?.title||'';const prefix=parameters.value.taskPrefix||[...title].map(c=>/[a-z0-9]/i.test(c)?c.toUpperCase():({'龙':'L','骨':'G','匠':'J'}[c]||'')).join('')||'TASK';return prefix+'-'+row.id.replace('EP','');}
 async function loadWorkflow(){if(!episode.value)return;const cached=workflowCache.get(creation.value+':'+episode.value.id);if(cached){workflowData.value=cached.values;workflowVersion.value=cached.version;sourceNovel.value=cached.source;return}const result=episode.value.workflow||await request('/workflow/'+episode.value.id);workflowData.value=result.values;workflowVersion.value=result.version;sourceNovel.value=result.source;for(const key of ['script','board','prompts','json']){if(!workflowData.value[key])workflowData.value[key]={input:'',result:result.documents[key]||'',optimized:'',advice:'',skill:'忠实保留原文事实、对白和因果；保持人物、场景与道具状态连续。',model:'',skillId:({script:'script',board:'storyboard',prompts:'prompt'}[key]||'')};}for(const key of ['script','board','prompts'])if(!workflowData.value[key].skillId)workflowData.value[key].skillId=({script:'script',board:'storyboard',prompts:'prompt'}[key]);for(const [index,key] of ['script','board','prompts'].entries()){const step=workflowData.value[key];if(!step.input)step.input=index===0?result.source:workflowData.value[['script','board'][index-1]].result;}}
 async function saveConversion(){const cid=creation.value,eid=episode.value.id,stage=tab.value,values=JSON.parse(JSON.stringify(conversion.value)),version=workflowVersion.value;await action(async()=>{const r=await request('/workflow/'+eid,{method:'PUT',body:{stage,values,version}});const cached=workflowCache.get(cid+':'+eid);if(cached)cached.version=r.version;if(creation.value===cid&&episode.value?.id===eid){workflowVersion.value=r.version;episode.value=await request('/episodes/'+eid);notice.value='本集转换记录已保存到工程';}})}
-async function convertText(optimize=false){const target=conversion.value,stage=tab.value;if(!(optimize?target.result:target.input)?.trim()){error.value=optimize?'请先提供转换结果':'请先填写输入';return}await action(async()=>{const r=await request('/workflow/'+episode.value.id+'/convert',{method:'POST',body:{stage,model:target.model||'',input:optimize?target.result:target.input,advice:target.advice||'',skill:(optimize?target.optimizeSkillId:target.skillId)||'',optimize}});target[optimize?'optimized':'result']=r.content;notice.value='AI 转换完成，请审阅并保存';})}
+async function convertText(optimize=false){
+ const target=conversion.value,field=optimize?'optimized':'result',stage=tab.value;
+ const input=optimize?target.result:target.input;
+ if(!input?.trim()){error.value=optimize?'请先提供转换结果':'请先填写输入';return}
+ const previous=target[field];
+ await action(async()=>{
+  notice.value='正在等待模型输出…';
+  try{
+   const result=await request('/workflow/'+episode.value.id+'/convert?stream=true',{
+    method:'POST',
+    body:{stage,model:target.model||'',input,advice:target.advice||'',skill:(optimize?target.optimizeSkillId:target.skillId)||'',optimize},
+    onDelta(content){target[field]=content;notice.value='正在生成…';}
+   });
+   target[field]=result.content;
+   notice.value='AI 转换完成，请审阅并保存';
+  }catch(err){target[field]=previous;notice.value='';throw err;}
+ });
+}
+async function readConversionStream(response,onDelta){
+ const reader=response.body.pipeThrough(new TextDecoderStream()).getReader();
+ let pending='',content='',done=false;
+ try{
+  while(true){
+   const chunk=await reader.read();
+   if(chunk.done)break;
+   pending+=chunk.value;
+   const lines=pending.split(String.fromCharCode(10));
+   pending=lines.pop();
+   for(const line of lines){
+    if(!line.trim())continue;
+    const event=JSON.parse(line);
+    if(event.error)throw Error(event.error);
+    if(event.delta){content+=event.delta;onDelta(content);}
+    if(event.done)done=true;
+   }
+  }
+  if(!done||!content.trim())throw Error('生成连接中断，请重试');
+  return {content};
+ }finally{
+  await reader.cancel().catch(()=>{});
+  reader.releaseLock();
+ }
+}
 function swapConversion(){const s=conversion.value;[s.result,s.optimized]=[s.optimized,s.result];}
 function syncConversion(){const index=['script','board','prompts'].indexOf(tab.value);conversion.value.input=index===0?sourceNovel.value:workflowData.value[['script','board'][index-1]]?.result||'';}
 function prepareJson(){workflowData.value.json.result=JSON.stringify({episode_task_id:taskId(episode.value),model:parameters.value.model,ratio:parameters.value.ratio,resolution:parameters.value.resolution,prompt:workflowData.value.prompts?.result||'',shots:shots.value.map(s=>({id:s.id,duration:s.sec,prompt:episode.value.videoPrompts?.find(p=>p.shot===s.id)?.prompt||'',references:(s.refs||[]).map(r=>({id:r.id,name:r.name,path:''}))}))},null,2);notice.value='已整理参数草稿；参考图路径必须确认后才能提交';}
@@ -86,7 +128,7 @@ function restoreEditor(){const path=episode.value?.docs?.[documentName.value];ed
 function goStep(key){if(loading.value)return;tab.value=key;selected.value=null;editor.value=null;openGroups.value[activeGroup.value]=true;if(['script','board','prompts'].includes(key)&&!conversion.value.input)syncConversion();writeLocation();}
 function cancelEdit(){if(editor.value)drafts.delete(draftKey(editor.value.path));editor.value=null;}
 function moveStep(delta){const step=flatSteps.value[stepIndex.value+delta];if(step)goStep(step.key);}
-async function request(path='',options={}){const r=await fetch('/api/agent/oneclick'+path+(!path.startsWith('/projects')&&creation.value?(path.includes('?')?'&':'?')+'creation='+encodeURIComponent(creation.value):''),{signal:AbortSignal.timeout(path.endsWith('/convert')?180000:20000),method:options.method||'GET',headers:{'X-Project-Id':props.projectId,...(options.body?{'Content-Type':'application/json'}:{})},body:options.body?JSON.stringify(options.body):undefined});const result=await r.json();if(!r.ok)throw Error(typeof result.detail==='string'?result.detail:Array.isArray(result.detail)?'输入参数无效，请检查字段类型和长度':result.error||'请求失败，请检查后端');return result;}
+async function request(path='',options={}){const r=await fetch('/api/agent/oneclick'+path+(!path.startsWith('/projects')&&creation.value?(path.includes('?')?'&':'?')+'creation='+encodeURIComponent(creation.value):''),{signal:AbortSignal.timeout(options.onDelta?180000:20000),method:options.method||'GET',headers:{'X-Project-Id':props.projectId,...(options.body?{'Content-Type':'application/json'}:{})},body:options.body?JSON.stringify(options.body):undefined});if(r.ok&&options.onDelta&&r.headers.get('content-type')?.includes('application/x-ndjson'))return readConversionStream(r,options.onDelta);const result=await r.json();if(!r.ok)throw Error(typeof result.detail==='string'?result.detail:Array.isArray(result.detail)?'输入参数无效，请检查字段类型和长度':result.error||'请求失败，请检查后端');return result;}
 async function action(fn){loading.value=true;error.value='';try{return await fn()}catch(e){error.value=e.name==='TimeoutError'?'读取超时，请重试；已保存的项目不会丢失。':e.message}finally{loading.value=false}}
 async function refresh(){return action(async()=>{data.value=await request();if(data.value.parameters)parameters.value={...parameters.value,...data.value.parameters}})}
 async function begin(){await action(async()=>{if(!projectTitle.value.trim())throw Error('请填写制作项目名称');if(!taskSummary.value.trim())throw Error('请填写简介');if(!taskCover.value)throw Error('请上传封面');if(mode.value!=='idea'&&!files.value.length)throw Error('请先上传文件或 ZIP');if(mode.value==='idea'&&!text.value.trim())throw Error('请填写灵感和想法');const result=await request('/projects',{method:'POST',body:{title:projectTitle.value.trim(),mode:mode.value,text:mode.value==='idea'?text.value:'',files:mode.value==='idea'?[]:files.value,parameters:parameters.value,...taskPayload()}});creation.value=result.id;data.value=result;const first=result.series?.episodes?.[0];episode.value=first?await request('/episodes/'+encodeURIComponent(first.id)):null;tab.value='script';creating.value=false;manager.value=false;episodeGrid.value=pageSection.value==='taskmanage';if(episode.value)await loadWorkflow();await loadHistory()})}

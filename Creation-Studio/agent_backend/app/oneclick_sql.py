@@ -8,6 +8,7 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import StreamingResponse
 from app import project_files
 from app.oneclick import Begin, TaskInfo, NewEpisode, WorkflowEdit, Convert
 
@@ -197,7 +198,7 @@ def router_for(project_dependency):
             return workflow_of(db,creation,eid)
 
     @router.post('/workflow/{eid}/convert')
-    async def convert(eid:str,body:Convert,project=Depends(project_dependency),creation:str=''):
+    async def convert(eid:str,body:Convert,project=Depends(project_dependency),creation:str='',stream:bool=False):
         with database(project) as db:episode(db,creation,eid)
         if body.stage not in ('script','board','prompts'):raise HTTPException(422,'步骤不可转换')
         if not body.input.strip():raise HTTPException(422,'请先填写输入')
@@ -211,8 +212,40 @@ def router_for(project_dependency):
             guidance,used=skill_material(project,selected['topic'],selected['name'])
             if not used:raise HTTPException(422,'技能正文加载失败')
         instruction={'script':'将小说改编为逐场剧本，保留事实、对白和因果。','board':'将剧本转为逐镜分镜，明确时长、动作、声音和连续性。','prompts':'将分镜规范为逐镜视频提示词，保留镜号和时长。'}[body.stage]
+        messages = [{'role':'system','content':instruction+' 所选技能：'+guidance},{'role':'user','content':('调整已有结果。' if body.optimize else '执行转换。')+'用户建议：'+body.advice+'\n材料：\n'+body.input}]
+        if stream:
+            async def events():
+                def event(**payload):
+                    return json.dumps(payload, ensure_ascii=False) + chr(10)
+
+                has_text = False
+                try:
+                    model = create_chat_model(body.model or None)
+                    async for chunk in model.astream(messages):
+                        content = chunk.content
+                        if isinstance(content, list):
+                            content = ''.join(
+                                block if isinstance(block, str) else block.get('text', '')
+                                for block in content
+                                if isinstance(block, str) or (
+                                    isinstance(block, dict) and block.get('type') in ('text', 'output_text')
+                                )
+                            )
+                        if isinstance(content, str) and content:
+                            has_text = has_text or bool(content.strip())
+                            yield event(delta=content)
+                    if has_text:
+                        yield event(done=True)
+                    else:
+                        yield event(error='模型未返回正文，请重试或检查模型配置')
+                except Exception:
+                    yield event(error='生成中断，请重试或检查模型渠道')
+
+            return StreamingResponse(events(), media_type='application/x-ndjson',
+                                     headers={'Cache-Control': 'no-store', 'X-Accel-Buffering': 'no'})
+
         try:
-            response=await create_chat_model(body.model or None).ainvoke([{'role':'system','content':instruction+' 所选技能：'+guidance},{'role':'user','content':('调整已有结果。' if body.optimize else '执行转换。')+'用户建议：'+body.advice+'\n材料：\n'+body.input}])
+            response = await create_chat_model(body.model or None).ainvoke(messages)
             content=response.content
             if isinstance(content,list):content='\n'.join(x.get('text','') for x in content if isinstance(x,dict))
             if not isinstance(content,str) or not content.strip():raise HTTPException(502,'模型未返回正文，请重试或检查模型配置')
