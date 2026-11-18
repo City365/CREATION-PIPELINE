@@ -116,6 +116,8 @@
 .ocv-prompt-table th:first-child { width:86px; }
 .ocv-prompt-table tbody th { background:transparent; font-variant-numeric:tabular-nums; }
 .ocv-prompt-table tbody tr { cursor:default; }
+.ocv .ocv-prompt-summary-row,.ocv .ocv-prompt-group-cell { cursor:pointer; }
+.ocv .ocv-prompt-group-cell,.ocv .ocv-prompt-table thead th:first-child { text-align:center; vertical-align:middle; }
 .ocv-prompt-table tbody tr:last-child > * { border-bottom:0; }
 .ocv-prompt-table small { display:block; color:var(--wmd-text-2); margin-top:3px; }
 .ocv .ocv-prompt-row-toggle { display:inline-flex; align-items:center; gap:7px; padding:2px; border-color:transparent; background:transparent; }
@@ -124,11 +126,11 @@
 .ocv-prompt-row-toggle[aria-expanded="true"] .ocv-prompt-chevron { transform:rotate(45deg); }
 .ocv-prompt-preview { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .ocv .ocv-prompt-detail-row > * { background:var(--wmd-bg-2); }
-.ocv-prompt-pane { min-width:0; border:1px solid var(--line); border-radius:6px; overflow:hidden; background:var(--wmd-bg-1); }
+.ocv .ocv-prompt-detail-row > td { padding:0; border-left:1px solid var(--line); }
+.ocv-prompt-pane { min-width:0; background:var(--wmd-bg-1); }
 .ocv-prompt-pane > header { display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:43px; padding:4px 12px; border-bottom:1px solid var(--line); }
-.ocv-prompt-version-switch { display:flex; gap:3px; }
-.ocv .ocv-prompt-version-switch button { padding:5px 8px; white-space:nowrap; }
-.ocv .ocv-prompt-version-switch button[aria-pressed="true"] { background:var(--wmd-bg-2); border-color:var(--wmd-border-strong); font-weight:600; }
+.ocv .ocv-prompt-version-switch { padding:5px 8px; white-space:nowrap; color:var(--wmd-text-2); }
+.ocv-prompt-version-switch .active { color:var(--wmd-text); font-weight:700; }
 .ocv-prompt-pane > .ocv-prompt-version-toolbar { flex-wrap:wrap; justify-content:flex-end; }
 .ocv .ocv-prompt-empty { color:var(--wmd-text-2); }
 .ocv-prompt-pane h4 { margin:0; font-size:13px; }
