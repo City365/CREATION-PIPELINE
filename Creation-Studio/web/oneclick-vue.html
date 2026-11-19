@@ -222,12 +222,13 @@
    </footer>
   </article>
  </div>
- <dialog ref="batchTaskDialog" class="ocv-batch-task-dialog" aria-labelledby="ocv-batch-task-title"
+ <dialog ref="batchTaskDialog" class="modal modal-wide ocv-batch-task-dialog" aria-labelledby="ocv-batch-task-title"
   @close="!batchTaskDialog?.open&&(taskForm=null)" @cancel="loading&&$event.preventDefault()">
   <template v-if="taskForm">
-   <header class="ocv-batch-task-head">
-    <div><h2 id="ocv-batch-task-title">{{taskForm.item.title}}</h2><small>{{taskId(episode)}}-{{String(taskForm.index+1).padStart(2,'0')}}</small></div>
-    <button type="button" :disabled="loading" @click="batchTaskDialog.close()">关闭</button>
+   <header class="modal-head">
+    <div><h2 id="ocv-batch-task-title">{{taskForm.item.title}}</h2><div class="hint">{{data.series.title}} · {{taskId(episode)}}-{{String(taskForm.index+1).padStart(2,'0')}}</div></div>
+    <span class="grow"></span><span v-if="!taskForm.editing" class="hint">{{taskForm.item.duration&&taskForm.item.images.length?'待生成':'待补参数'}}</span>
+    <button class="btn ghost sm" type="button" :disabled="loading" @click="batchTaskDialog.close()">关闭</button>
    </header>
    <form v-if="taskForm.editing" class="ocv-batch-form ocv-batch-task-body" @submit.prevent="saveBatchTask">
     <label>分镜名称<input v-model="taskForm.item.title"></label>
@@ -261,24 +262,31 @@
      <button type="submit" class="primary" :disabled="loading">保存任务</button>
     </footer>
    </form>
-   <div v-else class="ocv-batch-task-body">
-    <dl class="ocv-batch-task-facts">
-     <div><dt>状态</dt><dd>{{taskForm.item.duration&&taskForm.item.images.length?'待生成':'待补参数'}}</dd></div>
-     <div><dt>画幅</dt><dd>{{taskForm.item.ratio}}</dd></div>
-     <div><dt>时长</dt><dd>{{taskForm.item.duration?taskForm.item.duration+' 秒':'待确认'}}</dd></div>
-    </dl>
-    <h3>参考图</h3>
-    <div v-if="taskForm.item.images.length" class="ocv-batch-ref-grid">
-     <figure v-for="(image,i) in taskForm.item.images" :key="i">
-      <img v-if="image.path" :src="batchImageUrl(image.path)" :alt="batchImageName(image.path)" loading="lazy">
-      <figcaption>图 {{i+1}} · {{batchImageName(image.path)}}</figcaption>
-     </figure>
+   <template v-else>
+    <div class="modal-body ocv-batch-task-detail">
+     <div class="shot-modal-grid">
+      <div><span>任务</span><b>{{data.series.title}}</b></div>
+      <div><span>分镜</span><b>{{taskForm.item.title}}</b></div>
+      <div><span>状态</span><b>{{taskForm.item.duration&&taskForm.item.images.length?'待生成':'待补参数'}}</b></div>
+      <div><span>比例</span><b>{{taskForm.item.ratio}}</b></div>
+      <div><span>时长</span><b>{{taskForm.item.duration?taskForm.item.duration+' 秒':'待确认'}}</b></div>
+      <div v-if="parameters.model"><span>模型</span><b>{{parameters.model}}</b></div>
+     </div>
+     <section class="shot-modal-section">
+      <div class="evt-section-head"><h3>成片</h3></div>
+      <div class="shot-modal-video"><p class="ocv-batch-video-empty">这条分镜还没有成片</p></div>
+     </section>
+     <section class="shot-modal-section">
+      <div class="evt-section-head"><h3>视频提示词</h3><span class="grow"></span><button class="btn sm ghost" @click="copy(taskForm.item.prompt)">复制</button></div>
+      <div class="shot-modal-prompt">{{taskForm.item.prompt}}</div>
+     </section>
+     <section v-if="taskForm.item.prefixPrompt??parameters.style" class="shot-modal-section">
+      <div class="evt-section-head"><h3>前置提示词</h3><span class="grow"></span><button class="btn sm ghost" @click="copy(taskForm.item.prefixPrompt??parameters.style)">复制</button></div>
+      <div class="shot-modal-prompt">{{taskForm.item.prefixPrompt??parameters.style}}</div>
+     </section>
     </div>
-    <p v-else class="ocv-muted">暂无参考图</p>
-    <h3>前置提示词（风格）</h3><pre>{{taskForm.item.prefixPrompt??parameters.style??'—'}}</pre>
-    <h3>视频提示词</h3><pre>{{taskForm.item.prompt}}</pre>
-    <footer class="ocv-batch-card-actions"><button class="primary" @click="taskForm.editing=true">编辑</button></footer>
-   </div>
+    <footer class="modal-foot"><button class="btn" @click="taskForm.editing=true">编辑提示词</button></footer>
+   </template>
   </template>
  </dialog>
 </template>
