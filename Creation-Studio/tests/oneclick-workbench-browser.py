@@ -272,6 +272,100 @@ async def main():
                 assert await page.get_by_label('前置提示词（风格）').input_value() == '验收风格'
             await check('技能6整理、逐镜表单与数据库刷新恢复', json_page)
 
+            async def generation_submit():
+                from urllib.parse import urlsplit, parse_qs
+
+                url = '/workflow/EP001?creation=' + cid
+                current = await api(url)
+                batch = json.loads(current['documents']['json'])
+                batch['items'].append({**batch['items'][0], 'title': '生成入口验收'})
+                await api(url, 'put', {'stage': 'json', 'version': current['version'],
+                                       'values': {'result': json.dumps(batch, ensure_ascii=False)}})
+                submissions, queued, task_rows, actions = [], [], {}, []
+                pattern = '**/api/**'
+
+                async def fake_tasks(route):
+                    request = route.request
+                    parsed = urlsplit(request.url)
+                    path = parsed.path
+                    async def reply(data):
+                        await route.fulfill(json={'ok': True, 'data': data})
+                    if path == '/api/state':
+                        response = await route.fetch()
+                        state_data = await response.json()
+                        state_data['data']['channels']['video'] = [{'id':'mock-channel','enabled':True,'active':True}]
+                        state_data['data']['workflows'] = [{'id':'mock-workflow','channelId':'mock-channel'}]
+                        await route.fulfill(response=response,json=state_data)
+                        return
+                    if path == '/api/events' and request.method == 'POST':
+                        body = request.post_data_json
+                        assert body['pendingSchedule'] is True
+                        submissions.append(body)
+                        event_id = f'mock-event-{len(submissions)}'
+                        task_rows[event_id] = {'id':event_id,'status':'unscheduled','items':[{'id':event_id+'-item','status':'queued'}]}
+                        await reply(task_rows[event_id])
+                    elif path.startswith('/api/events/mock-event-'):
+                        event_id = path.split('/')[3]
+                        row = task_rows[event_id]
+                        if path.endswith('/queue'):
+                            saved=await api(url)
+                            assert any((item.get('generation') or {}).get('eventId')==event_id
+                                       for item in json.loads(saved['documents']['json'])['items'])
+                            queued.append(event_id)
+                            row['status']='completed'
+                            row['items'][0].update(status='success',refId=event_id+'-job')
+                        elif path.endswith('/retry') and request.method == 'POST':
+                            actions.append(('retry',event_id))
+                        elif request.method == 'DELETE' and '/items/' in path:
+                            actions.append(('delete',event_id))
+                            row['items']=[]
+                        await reply(row)
+                    elif path == '/api/jobs' and 'eventId=mock-event-' in parsed.query:
+                        event_id=parse_qs(parsed.query)['eventId'][0]
+                        await reply({'jobs':[{'id':event_id+'-job','outputs':[{'type':'video','path':'mock-video.mp4'}]}]})
+                    elif path == '/api/file' and 'mock-video.mp4' in parsed.query:
+                        await route.fulfill(status=404)
+                    elif path.startswith('/api/tasks/mock-event-') and path.endswith('/probe'):
+                        await reply({'mock': True})
+                    elif request.method != 'GET' and (path.startswith('/api/events') or path.startswith('/api/jobs')):
+                        await route.abort()
+                        raise AssertionError(f'Unexpected generation endpoint {path}')
+                    else:
+                        await route.continue_()
+
+                await page.route(pattern, fake_tasks)
+                try:
+                    await enter(cid, 'generation')
+                    await page.locator('.evt-shot-card').first.wait_for()
+                    await page.reload()
+                    await page.locator('.evt-shot-card').first.wait_for()
+                    cards=page.locator('.evt-shot-card')
+                    await cards.first.get_by_role('button',name='生成',exact=True).click()
+                    await cards.first.get_by_role('button',name='重新生成').wait_for()
+                    await cards.first.get_by_role('button',name='删除').wait_for()
+                    await cards.first.get_by_role('button',name='探针').click()
+                    probe=page.get_by_role('dialog',name='探针结果')
+                    await probe.get_by_text('"mock": true',exact=False).wait_for()
+                    await probe.get_by_role('button',name='关闭').click()
+                    await cards.nth(1).get_by_role('button',name='编辑',exact=True).click()
+                    await page.get_by_label('视频提示词',exact=True).fill('保存后提交验收')
+                    await page.get_by_role('button',name='保存并生成').click()
+                    await cards.nth(1).get_by_role('button',name='重新生成').wait_for()
+                    assert len(queued)==len(submissions)==2
+                    assert submissions[1]['items'][0]['prompt']=='保存后提交验收'
+                    await page.reload()
+                    await cards.nth(1).get_by_role('button',name='重新生成').wait_for()
+                    assert await cards.nth(1).locator('video').count()==1
+                    page.on('dialog', lambda confirm: confirm.accept())
+                    await cards.first.get_by_role('button',name='重新生成').click()
+                    await cards.first.get_by_role('button',name='删除').click()
+                    await cards.first.get_by_text('已移除',exact=True).wait_for()
+                    assert actions==[('retry','mock-event-1'),('delete','mock-event-1')]
+                finally:
+                    await page.unroute(pattern,fake_tasks)
+            await check('单组提交、保存并生成、任务关联与成片回读（拦截提交）', generation_submit)
+
+
             async def task_management():
                 await page.goto(BASE + f'/#oneclick?section=taskmanage&creation={cid}')
                 await page.locator('.ocv-small-episodes').wait_for()

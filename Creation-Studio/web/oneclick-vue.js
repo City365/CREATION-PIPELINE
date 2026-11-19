@@ -177,17 +177,149 @@ async function editBatchTask(index,editing=false){
  await nextTick();
  if(batchTaskDialog.value&&!batchTaskDialog.value.open)batchTaskDialog.value.showModal();
 }
-async function saveBatchTask(){
+const generationWorkflowId=ref('');
+const generationWorkflows=computed(()=>{
+ const channels=(state.channels?.video||[]).filter(channel=>channel.enabled!==false);
+ return (state.workflows||[]).filter(workflow=>channels.some(channel=>channel.id===workflow.channelId));
+});
+const generationRuns=ref({});
+const pendingGeneration=ref(false);
+const generationProbe=ref(null),generationProbeDialog=ref(null);
+const terminalGeneration=['success','failed','canceled','skipped','unknown'];
+function generationLabel(index){
+ const run=generationRuns.value[index];
+ if(run?.status)return {queued:'排队中',running:'生成中',paused:'已暂停',success:'完成',failed:'失败',canceled:'已取消',skipped:'已跳过',unknown:'状态未知',unscheduled:'待入队',draft:'待入队',removed:'已移除'}[run.status]||run.status;
+ return batchTasks.value?.items[index]?.generation?.eventId?'读取状态…':'未提交';
+}
+function generationMedia(index){
+ const path=generationRuns.value[index]?.video;
+ return path?'/api/file?path='+encodeURIComponent(path):'';
+}
+async function refreshGeneration(){
+ const batch=batchTasks.value,cid=creation.value,eid=episode.value?.id;
+ if(tab.value!=='generation'||!batch)return;
+ const entries=await Promise.allSettled(batch.items.map(async (item,index)=>{
+  const link=item.generation;
+  if(!link?.eventId)return [index,null];
+  const id=encodeURIComponent(link.eventId);
+  const [event,jobData]=await Promise.all([
+   api('/api/events/'+id),api('/api/jobs?eventId='+id).catch(()=>({jobs:[]})),
+  ]);
+  const row=event.items?.find(row=>row.id===link.itemId);
+  if(!row)return [index,{status:'removed'}];
+  const job=jobData.jobs?.find(job=>job.id===row.refId||job.eventItemId===row.id);
+  const status=['unscheduled','draft'].includes(event.status)?event.status:row.status||event.status;
+  return [index,{status,jobId:row.refId||job?.id,error:row.error||job?.failureAnalysis?.reason,video:job?.outputs?.find(out=>out.type==='video'&&out.path)?.path}];
+ }));
+ if(creation.value!==cid||episode.value?.id!==eid||tab.value!=='generation'||batchTasks.value!==batch)return;
+ const next={...generationRuns.value};
+ for(const result of entries)if(result.status==='fulfilled')next[result.value[0]]=result.value[1];
+ generationRuns.value=next;
+}
+watch([tab,creation,()=>episode.value?.id],(_,__,onCleanup)=>{
+ generationRuns.value={};
+ if(tab.value!=='generation')return;
+ let busy=false;
+ const refresh=async()=>{
+  if(busy||pendingGeneration.value)return;
+  busy=true;
+  try{await refreshGeneration()}finally{busy=false;}
+ };
+ void refresh();
+ const timer=setInterval(refresh,4500);
+ onCleanup(()=>clearInterval(timer));
+},{flush:'post'});
+async function submitBatchGeneration(index){
+ if(pendingGeneration.value||loading.value)return;
+ pendingGeneration.value=true;
+ error.value='';
+ const cid=creation.value,eid=episode.value?.id;
+ const sameEpisode=()=>creation.value===cid&&episode.value?.id===eid&&tab.value==='generation';
+ try{
+  const item=batchTasks.value?.items[index];
+  if(!item)throw Error('找不到当前分镜');
+  let link=item.generation;
+  if(!link?.eventId){
+   const choices=generationWorkflows.value;
+   const active=(state.channels?.video||[]).find(channel=>channel.active&&channel.enabled!==false);
+   const workflow=choices.find(w=>w.id===generationWorkflowId.value)||choices.find(w=>w.channelId===active?.id)||choices[0];
+   if(!workflow)throw Error('请先配置并启用视频生成渠道');
+   const input={title:item.title,prompt:item.prompt,prefixPrompt:item.prefixPrompt??parameters.value.style??'',
+    images:item.images.filter(image=>image.path),duration:item.duration??workflow.durationDefault??10,
+    ratio:item.ratio,aspectRatio:item.ratio,workflowId:workflow.id};
+   const bytes=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(input)));
+   const digest=Array.from(new Uint8Array(bytes),n=>n.toString(16).padStart(2,'0')).join('');
+   if(!sameEpisode())return;
+   const event=await api('/api/events',{method:'POST',body:{
+    kind:'video',title:item.title,source:'studio',pendingSchedule:true,workflowId:workflow.id,
+    projectId:props.projectId,requestId:['oneclick',props.projectId,cid,eid,index,digest].join(':'),items:[input],
+   }});
+   if(!event?.id||!event.items?.[0]?.id)throw Error('任务接口未返回分镜编号');
+   if(!sameEpisode())return;
+   link={eventId:event.id,itemId:event.items[0].id};
+   const batch=JSON.parse(JSON.stringify(batchTasks.value));
+   batch.items[index].generation=link;
+   await persistGenerationBatch(batch);
+  }else{
+   const event=await api('/api/events/'+encodeURIComponent(link.eventId));
+   if(!['draft','unscheduled'].includes(event.status))return;
+  }
+  if(!sameEpisode())return;
+  await api('/api/events/'+encodeURIComponent(link.eventId)+'/queue',{method:'POST',body:{}});
+  await refreshGeneration();
+  toast('已提交生成');
+ }catch(err){error.value=err.message;}
+ finally{pendingGeneration.value=false;}
+}
+async function persistGenerationBatch(batch){
+ const step=workflowData.value.json;
+ const previous=step.result;
+ const result=JSON.stringify(batch,null,2);
+ step.result=result;
+ await saveConversion('json');
+ if(error.value){
+  if(step.result===result)step.result=previous;
+  throw Error(error.value);
+ }
+}
+async function runGenerationAction(index,operation){
+ const link=batchTasks.value?.items[index]?.generation;
+ const run=generationRuns.value[index];
+ if(!link||!run||pendingGeneration.value||loading.value)return;
+ if(operation==='retry'&&!window.confirm('确认重新生成这条分镜？'))return;
+ if(operation==='delete'&&!window.confirm('确认从任务中移除这条分镜？'))return;
+ pendingGeneration.value=true;
+ try{
+  const path='/api/events/'+encodeURIComponent(link.eventId)+'/items/'+encodeURIComponent(link.itemId);
+  if(operation==='probe'){
+   generationProbe.value=await api('/api/tasks/'+encodeURIComponent(run.jobId)+'/probe',{method:'POST',body:{}});
+   await nextTick();
+   generationProbeDialog.value?.showModal();
+  }else if(operation==='delete'){
+   await api(path,{method:'DELETE'});
+   await refreshGeneration();
+  }else{
+   await api(path+'/retry',{method:'POST',body:{}});
+   await refreshGeneration();
+  }
+ }catch(err){error.value=err.message;}
+ finally{pendingGeneration.value=false;}
+}
+async function saveBatchTask(generate=false){
  if(loading.value||!taskForm.value)return;
  taskForm.value.error='';
  const batch=JSON.parse(JSON.stringify(batchTasks.value));
+ const index=taskForm.value.index;
  const item={...taskForm.value.item};
  if(item.duration==='')item.duration=null;
  batch.items[taskForm.value.index]=item;
  workflowData.value.json.result=JSON.stringify(batch,null,2);
  await saveConversion('json');
  if(error.value&&taskForm.value)taskForm.value.error=error.value;
- else batchTaskDialog.value?.close();
+ else {
+  batchTaskDialog.value?.close();
+  if(generate)await submitBatchGeneration(index);
+ }
 }
 const workflowCache=new Map();function cacheWorkflow(){if(episode.value)workflowCache.set(creation.value+':'+episode.value.id,{values:workflowData.value,version:workflowVersion.value,source:sourceNovel.value});}
 const skillOptions=ref([]),editingPane=ref({input:false,result:false,optimized:false});
@@ -393,6 +525,11 @@ function syncConversion(){if(tab.value==='prompts'&&workflowData.value.board?.fo
 async function prepareJson(){
  await action(async()=>{
   const batch=await request('/workflow/'+episode.value.id+'/batch',{method:'POST'});
+  const existing=batchDraft.value?.items||[];
+  if(existing.some(item=>item.generation?.eventId)){
+   if(existing.length!==batch.items.length)throw Error('分镜组数已变化，已提交任务的关联无法对应');
+   existing.forEach((item,index)=>{if(item.generation?.eventId)batch.items[index]=item;});
+  }
   for(const item of batch.items)item.prefixPrompt??=parameters.value.style||'';
   workflowData.value.json.result=JSON.stringify(batch,null,2);
   batchIndex.value=0;
@@ -437,5 +574,5 @@ const rows=computed(()=>data.value?.series?.episodes||[]),shots=computed(()=>epi
 async function edit(name=documentName.value){const path=episode.value?.docs?.[name];if(!path){error.value='这一阶段还没有文档';return}if(drafts.has(draftKey(path))){editor.value=drafts.get(draftKey(path));return}await action(async()=>{editor.value=await request('/document?path='+encodeURIComponent(path));editor.value.label=name;editor.value.path=path})}
 async function save(){await action(async()=>{await request('/document',{method:'PUT',body:{path:editor.value.path,content:editor.value.content,expectedVersion:editor.value.version}});drafts.delete(draftKey(editor.value.path));episode.value=await request('/episodes/'+episode.value.id);editor.value=null;data.value=await request();notice.value='';toast('已保存')})}
 async function copy(value){try{await navigator.clipboard.writeText(value);notice.value='已复制'}catch{error.value='复制失败，请手动复制原文'}}function pickStage(key){goStep(key==='prompts'?promptTab.value:key)}function scaleClass(s){return s.close?'close':s.scale==='中景'||s.scale==='中近景'?'middle':'wide'}function shotNumber(s){return shots.value.indexOf(s)+1}watch([pageSection,manager,creating,episodeGrid,creation,()=>episode.value?.id,tab,loading],writeLocation,{flush:'post'});onUnmounted(()=>{window.removeEventListener('hashchange',onLocationChange);window.removeEventListener('popstate',onLocationChange);});onMounted(async()=>{window.addEventListener('hashchange',onLocationChange);window.addEventListener('popstate',onLocationChange);await restoreLocation();try{const r=await fetch('/api/agent/models',{headers:{'X-Project-Id':props.projectId}});const d=await r.json();models.value=d.models||d.data?.models||[];const sr=await fetch('/api/agent/skills',{headers:{'X-Project-Id':props.projectId}});const sd=await sr.json();skillOptions.value=(sd.items||sd.data?.items||[]).filter(s=>s.enabled!==false&&s.runtime_status==='available')}catch{}});
-return {selectPromptVersion,promptSource,promptRows,promptTable,promptStream,writePromptRows,promptDialog,promptRun,openPromptRun,confirmPromptRun,adoptedBoard,readBoard,shotIsEditing,toggleShotEditor,workflowData,boardVersion,boardDraft,editBoardField,adoptBoard,pageSection,taskSummary,taskChapterCount,taskCover,editingTask,taskMenu,detailTask,taskOperation,renameValue,openTaskMenu,taskCommand,uploadCover,submitTask,runTaskOperation,closeCreation,changeCreationMode,uploadCreation,episodeSearch,newEpisodeDialog,newEpisodeTitle,newEpisodeSource,visibleEpisodes,episodeLabel,addEpisode,skillOptions,editingPane,renderContent,episodeGrid,batchTasks,batchDraft,batchIndex,batchItem,showBatchJson,editBatchDraft,batchImageName,batchImageUrl,previewBatchImage,batchImageDialog,batchImage,batchGroups,batchAssetDialog,batchAssetQuery,batchAssetBusy,batchAssetError,batchAssetTarget,visibleBatchAssets,openBatchAssetPicker,selectBatchAsset,removeBatchImage,taskForm,batchTaskDialog,editBatchTask,saveBatchTask,conversion,models,taskId,saveConversion,convertText,swapConversion,syncConversion,prepareJson,validateParameters,backToEpisodes,groupOpen,toggleGroup,activeGroup,progressPercent,currentTitle,cancelEdit,workflow,currentStep,flatSteps,completedSteps,stepIndex,goStep,moveStep,historyLoading,historyLoaded,projectView,sortBy,statusFilter,projectStatus,manager,creating,history,search,creation,projectTitle,filteredHistory,loadHistory,showManager,openCreation,newCreation,dateLabel,loading,error,data,episode,tab,layout,scene,selected,mode,text,files,source,parameters,stages,refresh,begin,openEpisode,upload,rows,shots,filtered,total,avg,closeShare,scenes,prompts,promptTab,shotPrompt,documentName,edit,save,copy,pickStage,scaleClass,shotNumber,editor,notice};}};
+return {selectPromptVersion,promptSource,promptRows,promptTable,promptStream,writePromptRows,promptDialog,promptRun,openPromptRun,confirmPromptRun,adoptedBoard,readBoard,shotIsEditing,toggleShotEditor,workflowData,boardVersion,boardDraft,editBoardField,adoptBoard,pageSection,taskSummary,taskChapterCount,taskCover,editingTask,taskMenu,detailTask,taskOperation,renameValue,openTaskMenu,taskCommand,uploadCover,submitTask,runTaskOperation,closeCreation,changeCreationMode,uploadCreation,episodeSearch,newEpisodeDialog,newEpisodeTitle,newEpisodeSource,visibleEpisodes,episodeLabel,addEpisode,skillOptions,editingPane,renderContent,episodeGrid,batchTasks,batchDraft,batchIndex,batchItem,showBatchJson,editBatchDraft,batchImageName,batchImageUrl,previewBatchImage,batchImageDialog,batchImage,batchGroups,batchAssetDialog,batchAssetQuery,batchAssetBusy,batchAssetError,batchAssetTarget,visibleBatchAssets,openBatchAssetPicker,selectBatchAsset,removeBatchImage,taskForm,batchTaskDialog,generationWorkflowId,generationWorkflows,generationRuns,pendingGeneration,terminalGeneration,generationLabel,generationMedia,submitBatchGeneration,runGenerationAction,generationProbe,generationProbeDialog,editBatchTask,saveBatchTask,conversion,models,taskId,saveConversion,convertText,swapConversion,syncConversion,prepareJson,validateParameters,backToEpisodes,groupOpen,toggleGroup,activeGroup,progressPercent,currentTitle,cancelEdit,workflow,currentStep,flatSteps,completedSteps,stepIndex,goStep,moveStep,historyLoading,historyLoaded,projectView,sortBy,statusFilter,projectStatus,manager,creating,history,search,creation,projectTitle,filteredHistory,loadHistory,showManager,openCreation,newCreation,dateLabel,loading,error,data,episode,tab,layout,scene,selected,mode,text,files,source,parameters,stages,refresh,begin,openEpisode,upload,rows,shots,filtered,total,avg,closeShare,scenes,prompts,promptTab,shotPrompt,documentName,edit,save,copy,pickStage,scaleClass,shotNumber,editor,notice};}};
 window.ONECLICK_VUE={async mount(host,options){this.unmount();host.textContent='正在打开制作工作区…';try{templatePromise=templatePromise||fetch('/oneclick-vue.html').then(r=>{if(!r.ok)throw Error('组件模板加载失败');return r.text()});const template=await templatePromise;if(!host.isConnected)return;mounted=createApp({...Component,template},options);mounted.mount(host)}catch(e){host.textContent=e.message}},unmount(){if(mounted){mounted.unmount();mounted=null}}};})();

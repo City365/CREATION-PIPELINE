@@ -206,14 +206,18 @@
  </div>
 </template>
 <template v-else-if="tab==='generation'">
- <div class="ocv-section-head"><h2>分镜列表</h2><span></span><p>共 {{batchTasks?.items.length||0}} 条</p><button @click="goStep('json')">查看任务参数</button></div>
+ <div class="ocv-section-head"><h2>分镜列表</h2><span></span><p>共 {{batchTasks?.items.length||0}} 条</p>
+  <select v-model="generationWorkflowId" aria-label="视频工作流" :disabled="pendingGeneration">
+   <option value="">默认视频渠道</option>
+   <option v-for="workflow in generationWorkflows" :key="workflow.id" :value="workflow.id">{{workflow.name||workflow.model||workflow.id}}</option>
+  </select><button :disabled="pendingGeneration" @click="goStep('json')">查看任务参数</button></div>
  <p v-if="!batchTasks" class="ocv-muted">请先整理并保存批量任务。</p>
  <div v-if="batchTasks?.warnings?.length" class="ocv-batch-warnings"><details><summary>素材与参数待确认 · {{batchTasks.warnings.length}} 条</summary><ul><li v-for="warning in batchTasks.warnings">{{warning}}</li></ul></details></div>
  <div class="evt-shot-list">
-  <article v-for="(item,index) in batchTasks?.items" :key="index" class="evt-shot-card" @click="editBatchTask(index)">
+  <article v-for="(item,index) in batchTasks?.items" :key="index" class="evt-shot-card" @click="!pendingGeneration&&editBatchTask(index)">
    <div class="evt-shot-head">
-    <div class="evt-shot-id"><span class="hint">任务ID</span><span class="hint">未提交</span><small class="mono">{{taskId(episode)}}-{{String(index+1).padStart(2,'0')}}</small></div>
-    <span class="hint">{{item.duration&&item.images.length?'待生成':'待补参数'}}</span>
+    <div class="evt-shot-id"><span class="hint">任务ID</span><span class="hint">{{item.generation?.eventId||'未提交'}}</span><small class="mono">{{taskId(episode)}}-{{String(index+1).padStart(2,'0')}}</small></div>
+    <span class="hint">{{generationLabel(index)}}</span>
    </div>
    <div class="evt-shot-body">
     <div class="evt-shot-info">
@@ -221,12 +225,24 @@
      <div class="evt-shot-meta"><span>比例 {{item.ratio}}</span><span>{{item.duration?item.duration+' 秒':'时长待确认'}}</span><span>{{item.images.length}} 张参考图</span></div>
      <div class="evt-shot-prompt"><b>提示词</b><span :title="item.prompt">{{item.prompt||'—'}}</span></div>
      <div class="evt-shot-prompt"><b>前置提示词</b><span :title="item.prefixPrompt??parameters.style">{{item.prefixPrompt??parameters.style??'—'}}</span></div>
+     <div v-if="generationRuns[index]?.error" class="evt-shot-error" :title="generationRuns[index].error">{{generationRuns[index].error}}</div>
     </div>
-    <div class="evt-shot-media"><div class="evt-shot-video is-empty">暂无视频</div></div>
+    <div class="evt-shot-media">
+     <div v-if="generationMedia(index)" class="evt-shot-video" @click.stop><video :src="generationMedia(index)" controls preload="metadata" playsinline></video></div>
+     <div v-else class="evt-shot-video is-empty">暂无视频</div>
+    </div>
    </div>
    <div class="evt-shot-actions" @click.stop>
-    <button class="btn ghost sm" :disabled="loading" @click="editBatchTask(index)">详情</button>
-    <button class="btn ghost sm" :disabled="loading" @click="editBatchTask(index,true)">编辑</button>
+    <button class="btn ghost sm" :disabled="loading||pendingGeneration" @click="editBatchTask(index)">详情</button>
+    <button v-if="!item.generation?.eventId||['unscheduled','draft'].includes(generationRuns[index]?.status)" class="btn ghost sm"
+     :disabled="loading||pendingGeneration" @click="submitBatchGeneration(index)">生成</button>
+    <button v-if="terminalGeneration.includes(generationRuns[index]?.status)&&generationRuns[index].status!=='unknown'" class="btn ghost sm"
+     :disabled="loading||pendingGeneration" @click="runGenerationAction(index,'retry')">{{generationRuns[index].status==='success'?'重新生成':'重试'}}</button>
+    <button class="btn ghost sm" :disabled="loading||pendingGeneration" @click="editBatchTask(index,true)">编辑</button>
+    <button v-if="terminalGeneration.includes(generationRuns[index]?.status)" class="btn ghost sm danger"
+     :disabled="loading||pendingGeneration" @click="runGenerationAction(index,'delete')">删除</button>
+    <button v-if="generationRuns[index]?.jobId" class="btn ghost sm"
+     :disabled="loading||pendingGeneration" @click="runGenerationAction(index,'probe')">探针</button>
    </div>
   </article>
  </div>
@@ -235,15 +251,16 @@
   <template v-if="taskForm">
    <header class="modal-head">
     <div><h2 id="ocv-batch-task-title">{{taskForm.editing?'编辑分镜 · ':''}}{{taskForm.item.title}}</h2><div class="hint">{{data.series.title}} · {{taskId(episode)}}-{{String(taskForm.index+1).padStart(2,'0')}}</div></div>
-    <span class="grow"></span><span v-if="!taskForm.editing" class="hint">{{taskForm.item.duration&&taskForm.item.images.length?'待生成':'待补参数'}}</span>
+    <span class="grow"></span><span v-if="!taskForm.editing" class="hint">{{generationLabel(taskForm.index)}}</span>
     <button v-if="taskForm.editing" class="btn ghost sm" type="button" :disabled="loading" @click="editBatchTask(taskForm.index)">返回详情</button>
     <button v-else class="btn ghost sm" type="button" :disabled="loading" @click="batchTaskDialog.close()">关闭</button>
    </header>
    <template v-if="taskForm.editing">
-    <form id="ocv-batch-revise" class="modal-body revise-form" @submit.prevent="saveBatchTask">
+    <form id="ocv-batch-revise" class="modal-body revise-form" @submit.prevent="saveBatchTask($event.submitter?.value==='generate')">
      <div class="revise-media">
       <div class="evt-section-head"><h3>当前成片</h3></div>
-      <div class="hint">这条分镜还没有成片</div>
+      <video v-if="generationMedia(taskForm.index)" :src="generationMedia(taskForm.index)" controls preload="metadata" playsinline></video>
+      <div v-else class="hint">这条分镜还没有成片</div>
      </div>
      <div class="revise-params">
       <label>比例<select class="select" v-model="taskForm.item.ratio">
@@ -277,7 +294,9 @@
     </form>
     <footer class="modal-foot">
      <button class="btn ghost" type="button" :disabled="loading" @click="batchTaskDialog.close()">取消</button>
-     <button class="btn" type="submit" form="ocv-batch-revise" :disabled="loading">仅保存</button>
+     <button class="btn" type="submit" form="ocv-batch-revise" :disabled="loading||pendingGeneration">仅保存</button>
+     <button v-if="!taskForm.item.generation?.eventId" class="btn primary" type="submit" value="generate" form="ocv-batch-revise"
+      :disabled="loading||pendingGeneration">保存并生成</button>
     </footer>
    </template>
    <template v-else>
@@ -285,14 +304,17 @@
      <div class="shot-modal-grid">
       <div><span>任务</span><b>{{data.series.title}}</b></div>
       <div><span>分镜</span><b>{{taskForm.item.title}}</b></div>
-      <div><span>状态</span><b>{{taskForm.item.duration&&taskForm.item.images.length?'待生成':'待补参数'}}</b></div>
+      <div><span>状态</span><b>{{generationLabel(taskForm.index)}}</b></div>
       <div><span>比例</span><b>{{taskForm.item.ratio}}</b></div>
       <div><span>时长</span><b>{{taskForm.item.duration?taskForm.item.duration+' 秒':'待确认'}}</b></div>
       <div v-if="parameters.model"><span>模型</span><b>{{parameters.model}}</b></div>
      </div>
      <section class="shot-modal-section">
       <div class="evt-section-head"><h3>成片</h3></div>
-      <div class="shot-modal-video"><p class="ocv-batch-video-empty">这条分镜还没有成片</p></div>
+      <div class="shot-modal-video">
+       <video v-if="generationMedia(taskForm.index)" :src="generationMedia(taskForm.index)" controls preload="metadata" playsinline></video>
+       <p v-else class="ocv-batch-video-empty">这条分镜还没有成片</p>
+      </div>
      </section>
      <section class="shot-modal-section">
       <div class="evt-section-head"><h3>视频提示词</h3><span class="grow"></span><button class="btn sm ghost" @click="copy(taskForm.item.prompt)">复制</button></div>
@@ -306,6 +328,10 @@
     <footer class="modal-foot"><button class="btn" @click="taskForm.editing=true">编辑提示词</button></footer>
    </template>
   </template>
+ </dialog>
+ <dialog ref="generationProbeDialog" class="modal modal-wide ocv-batch-task-dialog" aria-label="探针结果">
+  <header class="modal-head"><h2>探针结果</h2><button class="btn ghost sm" @click="generationProbeDialog.close()">关闭</button></header>
+  <div class="modal-body"><pre>{{JSON.stringify(generationProbe,null,2)}}</pre></div>
  </dialog>
 </template>
 <template v-else-if="tab==='script'||tab==='prompts'"><div class="ocv-section-head"><div><h2>剧本</h2><p>{{scenes.length}} 场 · {{episode.title}}</p></div><span></span><button @click="edit()">编辑原文</button></div><div class="ocv-script-layout"><nav class="ocv-scene-nav"><button v-for="s in scenes" @click="$el.querySelector('[data-scene-id='+s.id+']').scrollIntoView({block:'start',behavior:'smooth'})">{{s.id.split('-').pop()}} {{s.place}}</button></nav><article class="ocv-paper ocv-script"><h1>{{episode.title}}</h1><section v-for="s in scenes" :data-scene-id="s.id"><h3>{{s.id}}　{{s.space}} · {{s.place}} · {{s.time}}</h3><div v-for="b in s.blocks" :class="['ocv-block',b.k]"><template v-if="b.k==='line'"><b>{{b.tag?'['+b.tag+'] ':''}}{{b.who}}{{b.paren?'（'+b.paren+'）':''}}</b><p>{{b.text}}</p></template><p v-else>{{b.text}}</p></div></section></article></div></template>
