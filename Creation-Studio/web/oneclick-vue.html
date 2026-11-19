@@ -233,23 +233,57 @@
     <div><h3>{{item.title}}</h3><p>{{item.ratio}} · {{item.duration?item.duration+' 秒':'时长待确认'}} · {{item.images?.length||0}} 张参考图</p><p class="ocv-batch-summary">{{item.prompt}}</p></div>
     <div class="ocv-batch-preview">暂无视频</div>
    </div>
-   <footer><button :disabled="loading" @click="editBatchTask(index)">详情 / 编辑</button></footer>
-   <div v-if="taskForm?.index===index" class="ocv-batch-form">
+   <footer class="ocv-batch-card-actions">
+    <button :disabled="loading" @click="editBatchTask(index)">详情</button>
+    <button :disabled="loading" @click="editBatchTask(index,true)">编辑</button>
+   </footer>
+  </article>
+ </div>
+ <dialog ref="batchTaskDialog" class="ocv-batch-task-dialog" aria-labelledby="ocv-batch-task-title"
+  @close="!batchTaskDialog?.open&&(taskForm=null)" @cancel="loading&&$event.preventDefault()">
+  <template v-if="taskForm">
+   <header class="ocv-batch-task-head">
+    <div><h2 id="ocv-batch-task-title">{{taskForm.item.title}}</h2><small>{{taskId(episode)}}-{{String(taskForm.index+1).padStart(2,'0')}}</small></div>
+    <button type="button" :disabled="loading" @click="batchTaskDialog.close()">关闭</button>
+   </header>
+   <form v-if="taskForm.editing" class="ocv-batch-form ocv-batch-task-body" @submit.prevent="saveBatchTask">
     <label>分镜名称<input v-model="taskForm.item.title"></label>
     <label>画幅<input v-model="taskForm.item.ratio"></label>
     <label>时长（秒）<input type="number" min="1" max="15" v-model.number="taskForm.item.duration"></label>
+    <label>前置提示词（风格）<textarea rows="3" :value="taskForm.item.prefixPrompt??parameters.style??''" @input="taskForm.item.prefixPrompt=$event.target.value"></textarea></label>
     <label>视频提示词<textarea rows="8" v-model="taskForm.item.prompt"></textarea></label>
     <div v-for="(image,i) in taskForm.item.images" :key="i">
      <label>参考图 {{i+1}}<input v-model="image.path"></label>
      <label>参考说明<input v-model="image.note"></label>
-     <button @click="taskForm.item.images.splice(i,1)">移除参考图</button>
+     <button type="button" @click="taskForm.item.images.splice(i,1)">移除参考图</button>
     </div>
-    <button @click="(taskForm.item.images ||= []).push({path:'',note:''})">添加参考图</button>
-    <button :disabled="loading" @click="taskForm=null">取消</button>
-    <button class="primary" :disabled="loading" @click="saveBatchTask">保存任务</button>
+    <button type="button" @click="(taskForm.item.images ||= []).push({path:'',note:''})">添加参考图</button>
+    <p v-if="taskForm.error" class="ocv-alert" role="alert">{{taskForm.error}}</p>
+    <footer class="ocv-batch-card-actions">
+     <button type="button" :disabled="loading" @click="batchTaskDialog.close()">取消</button>
+     <button type="submit" class="primary" :disabled="loading">保存任务</button>
+    </footer>
+   </form>
+   <div v-else class="ocv-batch-task-body">
+    <dl class="ocv-batch-task-facts">
+     <div><dt>状态</dt><dd>{{taskForm.item.duration&&taskForm.item.images.length?'待生成':'待补参数'}}</dd></div>
+     <div><dt>画幅</dt><dd>{{taskForm.item.ratio}}</dd></div>
+     <div><dt>时长</dt><dd>{{taskForm.item.duration?taskForm.item.duration+' 秒':'待确认'}}</dd></div>
+    </dl>
+    <h3>参考图</h3>
+    <div v-if="taskForm.item.images.length" class="ocv-batch-ref-grid">
+     <figure v-for="(image,i) in taskForm.item.images" :key="i">
+      <img v-if="image.path" :src="batchImageUrl(image.path)" :alt="batchImageName(image.path)" loading="lazy">
+      <figcaption>图 {{i+1}} · {{batchImageName(image.path)}}</figcaption>
+     </figure>
+    </div>
+    <p v-else class="ocv-muted">暂无参考图</p>
+    <h3>前置提示词（风格）</h3><pre>{{taskForm.item.prefixPrompt??parameters.style??'—'}}</pre>
+    <h3>视频提示词</h3><pre>{{taskForm.item.prompt}}</pre>
+    <footer class="ocv-batch-card-actions"><button class="primary" @click="taskForm.editing=true">编辑</button></footer>
    </div>
-  </article>
- </div>
+  </template>
+ </dialog>
 </template>
 <template v-else-if="tab==='script'||tab==='prompts'"><div class="ocv-section-head"><div><h2>剧本</h2><p>{{scenes.length}} 场 · {{episode.title}}</p></div><span></span><button @click="edit()">编辑原文</button></div><div class="ocv-script-layout"><nav class="ocv-scene-nav"><button v-for="s in scenes" @click="$el.querySelector('[data-scene-id='+s.id+']').scrollIntoView({block:'start',behavior:'smooth'})">{{s.id.split('-').pop()}} {{s.place}}</button></nav><article class="ocv-paper ocv-script"><h1>{{episode.title}}</h1><section v-for="s in scenes" :data-scene-id="s.id"><h3>{{s.id}}　{{s.space}} · {{s.place}} · {{s.time}}</h3><div v-for="b in s.blocks" :class="['ocv-block',b.k]"><template v-if="b.k==='line'"><b>{{b.tag?'['+b.tag+'] ':''}}{{b.who}}{{b.paren?'（'+b.paren+'）':''}}</b><p>{{b.text}}</p></template><p v-else>{{b.text}}</p></div></section></article></div></template>
 <template v-else-if="tab==='settings'"><div class="ocv-section-head"><div><h2>视觉设定</h2><p>人物、造型、地点和道具</p></div><span></span><button @click="edit()">编辑原文</button></div><div class="ocv-settings"><section class="ocv-paper" v-for="s in episode.settings?.items"><small>{{s.cat||s.kind||s.category}}</small><h3>{{s.name||s.title}}</h3><p v-for="line in s.desc">{{line}}</p><p v-for="(value,key) in s.fields"><b>{{key}}：</b>{{value}}</p><p v-if="s.lock"><b>连续性：</b>{{typeof s.lock==='string'?s.lock:s.lock.face||s.lock.text}}</p></section></div></template>

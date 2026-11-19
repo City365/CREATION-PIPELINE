@@ -197,3 +197,16 @@
 .ocv .ocv-batch-asset-grid button { min-width:0; padding:5px; text-align:left; }
 .ocv-batch-asset-grid img { display:block; width:100%; aspect-ratio:1; object-fit:cover; border-radius:4px; }
 .ocv-batch-asset-grid span { display:block; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; margin-top:4px; }
+
+.ocv-batch-task-dialog { width:min(920px,94vw); max-height:88vh; padding:0; border:1px solid var(--line); border-radius:10px; background:var(--paper); color:var(--ink); overflow:auto; }
+.ocv-batch-task-dialog::backdrop { background:rgb(0 0 0 / 26%); }
+.ocv-batch-task-head { position:sticky; top:0; z-index:1; display:flex; align-items:center; justify-content:space-between; gap:12px; padding:14px 18px; background:var(--wmd-bg-0); border-bottom:1px solid var(--line); }
+.ocv-batch-task-body { padding:16px 18px; }
+.ocv-batch-task-body h3 { margin:14px 0 7px; }
+.ocv-batch-task-facts { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:10px; margin:0; }
+.ocv-batch-task-facts dt,.ocv-batch-task-head small { color:var(--muted); }
+.ocv-batch-task-facts dd { margin:0; font-weight:600; }
+.ocv-batch-task-body pre { padding:10px; border:1px solid var(--line); border-radius:5px; }
+.ocv-batch-task-body figure img { display:block; width:100%; aspect-ratio:1; object-fit:cover; border-radius:5px; }
+.ocv-batch-card-actions { display:flex; gap:8px; align-items:center; }
+.ocv-batch-task-body > footer { justify-content:flex-end; margin-top:12px; }

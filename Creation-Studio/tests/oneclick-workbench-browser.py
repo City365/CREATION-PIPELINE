@@ -245,7 +245,10 @@ async def main():
                 saved = await api(url)
                 assert json.loads(saved['documents']['json'])['items'][0]['images'][0]['path'] == 'D:/assets/素材/场景/站台.png'
                 await page.get_by_role('button', name='参考生视频').click()
-                await page.get_by_role('button', name='详情 / 编辑').click()
+                await page.get_by_role('button', name='详情', exact=True).click()
+                detail = page.get_by_role('dialog', name='第1集-镜头01')
+                await detail.get_by_role('heading', name='参考图').wait_for()
+                await detail.get_by_role('button', name='编辑', exact=True).click()
                 await page.get_by_label('分镜名称').fill('镜头验收')
                 await page.get_by_role('button', name='保存任务').click()
                 await page.get_by_role('heading', name='镜头验收').wait_for()
