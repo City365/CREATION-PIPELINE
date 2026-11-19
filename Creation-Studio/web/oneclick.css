@@ -159,7 +159,7 @@
 .ocv .ocv-batch-review-nav button { flex:none; width:100%; min-height:32px; padding:4px; text-align:center; font-size:13px; font-variant-numeric:tabular-nums; border-color:transparent; border-radius:5px; background:transparent; color:var(--wmd-text-2); }
 .ocv .ocv-batch-review-nav button:hover { background:var(--wmd-bg-2); color:var(--ink); }
 .ocv .ocv-batch-review-nav button[aria-current="true"] { background:var(--wmd-accent-soft); color:var(--ink); font-weight:700; }
-.ocv-batch-review-content { min-width:0; overflow:auto; padding:16px; }
+.ocv-batch-review-content { min-width:0; overflow:auto; padding:8px; }
 .ocv-batch-review-content h3 { margin:0 0 12px; font-size:15px; }
 .ocv-batch-review-content label { display:grid; gap:8px; margin-top:16px; font-size:14px; font-weight:600; color:var(--ink); }
 .ocv .ocv-batch-review-content textarea { min-height:0; font-size:14px; font-weight:400; line-height:1.7; }
