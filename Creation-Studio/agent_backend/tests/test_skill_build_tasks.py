@@ -116,3 +116,23 @@ def test_main_fails_clearly_when_no_assets(mod, tmp_path, monkeypatch):
     text.write_text("场景：x\n角色：y\n时长：10秒\n", encoding="utf-8")
     code = mod.main(["--input", str(text), "--out", str(tmp_path / "o")])
     assert code == 2
+
+
+def test_picture_tags_attach_to_visual_mentions_without_rewriting_other_lines():
+    skill = load_module()
+    prompt = '\n'.join([
+        '场景：旧站台',
+        '角色：林辰、林辰父亲',
+        'SHOT 1: 中景：旧站台上，林辰父亲回头看林辰<Picture 1>。',
+        '旁白：林辰还没到站。',
+    ])
+    tagged = skill.inject_picture_tags(
+        prompt, ['<Picture 1>', '<Picture 2>'], ['<Picture 3>'],
+        {'林辰': '<Picture 1>', '林辰父亲': '<Picture 2>'}, {'旧站台': '<Picture 3>'},
+    )
+    assert tagged.splitlines() == [
+        '场景：<Picture 3>旧站台',
+        '角色：<Picture 1>林辰、<Picture 2>林辰父亲',
+        'SHOT 1: 中景：旧站台<Picture 3>上，林辰父亲<Picture 2>回头看林辰<Picture 1>。',
+        '旁白：林辰还没到站。',
+    ]

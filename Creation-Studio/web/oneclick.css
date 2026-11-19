@@ -154,7 +154,7 @@
 
 .ocv-batch-review { padding:5px; box-sizing:border-box; }
 .ocv-batch-review-toolbar { display:flex; flex-wrap:wrap; gap:8px; flex:none; }
-.ocv-batch-review-grid { display:grid; grid-template-columns:clamp(130px,19%,216px) minmax(0,1fr); flex:1 1 0; min-height:0; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+.ocv-batch-review-grid { display:grid; grid-template-columns:clamp(68px,9.5%,108px) minmax(0,1fr); flex:1 1 0; min-height:0; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
 .ocv-batch-review-nav { padding:8px; overflow:auto; border-right:1px solid var(--line); background:var(--wmd-bg-2); }
 .ocv .ocv-batch-review-nav button { display:block; width:100%; padding:9px 10px; text-align:left; overflow-wrap:anywhere; margin-bottom:3px; border-color:transparent; background:transparent; }
 .ocv .ocv-batch-review-nav button[aria-current="true"] { border-color:var(--wmd-border-strong); background:var(--paper); font-weight:600; }

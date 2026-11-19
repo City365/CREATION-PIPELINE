@@ -271,10 +271,30 @@ def tag_voice_line(line, name_tags):
     return head + body
 
 
-def inject_picture_tags(prompt, char_groups, scene_groups, name_tags):
-    """只改 场景 / 角色 / 音色锁定 三个开头的行，其余原样。"""
+def tag_shot_references(line, anchors):
+    """Attach references to explicit visual mentions, without rewriting the shot."""
+    if not anchors or not re.match(r"\s*SHOT\s+\d+\s*[:：]", line, re.I):
+        return line
+    names = "|".join(re.escape(name) for name in sorted(anchors, key=len, reverse=True))
+    mentions = re.compile(r"(?P<tag>(?:<Picture\s+\d+>\s*)*)(?P<name>" + names
+                          + r")(?P<after>(?:\s*<Picture\s+\d+>)*)")
+
+    def annotate(match):
+        if match["tag"] or match["after"]:
+            return match[0]
+        return match["name"] + anchors[match["name"]]
+
+    return mentions.sub(annotate, line)
+
+
+def inject_picture_tags(prompt, char_groups, scene_groups, name_tags, scene_tags):
+    """在参考字段和镜头正文的明确素材名称旁插入标签。"""
+    anchors = {name: tags for name, tags in {**scene_tags, **name_tags}.items() if tags}
     lines = []
     for line in prompt.split("\n"):
+        if re.match(r"\s*SHOT\s+\d+\s*[:：]", line, re.I):
+            lines.append(tag_shot_references(line, anchors))
+            continue
         if "<Picture" in line:
             lines.append(line)
             continue
@@ -349,6 +369,7 @@ def build_items(records, args, mapping, char_files, scene_files):
             char_groups.append(tags)
             name_tags[name] = tags
 
+        scene_tags = {}
         scene_raw = field_of(block, "场景")
         scene_segs = re.split(r"([、,，;；])", scene_raw)[0::2] if scene_raw else []
         for raw_seg in scene_segs:
@@ -380,14 +401,18 @@ def build_items(records, args, mapping, char_files, scene_files):
                     continue
                 label = scene_label(hits[0].stem)
                 number = add(hits[0], lambda n, label=label: "<Picture %d> 场景：%s" % (n, label))
-                tags += "<Picture %d>" % number
+                tag = "<Picture %d>" % number
+                tags += tag
+                scene_tags[target] = tag
+            if len(targets) == 1 and tags:
+                scene_tags[part] = tags
             scene_groups.append(tags)
 
         if len(images) > MAX_IMAGES:
             warnings.append("第 %d 条：参考图 %d 张，超过 %d 张，已截断；提示词里超出 9 的 <Picture n> 需要手工处理" % (line_no, len(images), MAX_IMAGES))
             images = images[:MAX_IMAGES]
 
-        prompt = inject_picture_tags(prompt, char_groups, scene_groups, name_tags)
+        prompt = inject_picture_tags(prompt, char_groups, scene_groups, name_tags, scene_tags)
         if len(prompt) > MAX_PROMPT:
             errors.append("第 %d 条：加标签后提示词 %d 字，超过 %d 字上限" % (line_no, len(prompt), MAX_PROMPT))
 
