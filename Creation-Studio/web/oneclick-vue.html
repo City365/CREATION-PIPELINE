@@ -1,6 +1,61 @@
 <div class="ocv" :class="{'is-workspace':pageSection==='workbench'&&!manager&&data?.exists&&!episodeGrid}" :aria-busy="loading" @click="taskMenu=null" @keydown.esc="taskMenu=null">
 <div v-if="error" class="ocv-alert" role="alert">{{error}} <button @click="manager?showManager():refresh()">重试</button></div><div v-if="notice" class="ocv-notice" role="status">{{notice}}<button @click="notice=''">×</button></div><div v-if="loading&&!data&&!manager" class="ocv-loading">正在读取内容…</div>
-<section v-if="pageSection==='assetlinks'" class="ocv-section-placeholder"><h2>{{pageSection==='assetlinks'?'资产管理':'任务管理'}}</h2><p>待完善</p></section><div v-if="creating" class="ocv-create-overlay" @click.self="!loading&&closeCreation()" @keydown.esc="!loading&&closeCreation()"><section class="ocv-create-drawer" role="dialog" aria-modal="true" :aria-label="editingTask?'编辑任务':'新建任务'"><header><h2>{{editingTask?'编辑任务':'新建任务'}}</h2><button aria-label="关闭新建任务" :disabled="loading" @click="closeCreation">×</button></header><div class="ocv-create-fields"><label>项目名称<input v-model="projectTitle" maxlength="80" placeholder="作品名称"></label><label>简介<textarea class="ocv-task-summary" v-model="taskSummary" maxlength="5000" placeholder="故事简介" required></textarea></label><label>章节数量<input v-model.number="taskChapterCount" type="number" min="1" max="10000" required></label><label>封面图<input type="file" accept="image/png,image/jpeg,image/webp" @change="uploadCover"><img v-if="taskCover" :src="taskCover" class="ocv-task-cover-preview" alt="任务封面预览"></label><template v-if="!editingTask"><label>任务编号前缀<input v-model="parameters.taskPrefix" maxlength="20" placeholder="作品名称的拼音首字母"></label><div class="ocv-segment"><button v-for="m in [['novel','小说模式'],['script','剧本模式'],['idea','灵感模式']]" :class="{active:mode===m[0]}" :disabled="loading" @click="changeCreationMode(m[0])">{{m[1]}}</button></div><template v-if="mode==='idea'"><label>灵感与想法<textarea v-model="text" placeholder="描述故事灵感、人物或想法"></textarea></label></template><template v-else><label>{{mode==='novel'?'上传小说文件':'上传剧本文件'}}</label><div class="ocv-create-upload"><input id="ocv-create-files" type="file" accept=".txt,.md,.zip" multiple :disabled="loading" @change="uploadCreation"><p>TXT / Markdown / ZIP</p><small>{{mode==='novel'?'可上传整本小说，或每章一个文本文件的 ZIP。':'可上传整份剧本，或每集一个文本文件的 ZIP。'}}</small></div><div v-if="files.length" class="ocv-uploaded-files"><div v-for="f in files" :key="f.name"><span>{{f.name}}</span><small>{{f.content.length}} 字</small></div></div></template></template><details v-if="!editingTask" class="ocv-create-params"><summary>生成参数</summary><label v-for="(label,key) in {model:'视频模型',ratio:'比例',resolution:'输出规格',style:'风格'}">{{label}}<input v-model="parameters[key]"></label></details><p v-if="error" class="ocv-create-error" role="alert">{{error}}</p></div><footer><button :disabled="loading" @click="closeCreation">取消</button><button class="primary" :disabled="loading||!projectTitle.trim()||!taskSummary.trim()||!taskCover||taskChapterCount<1||(!editingTask&&(mode==='idea'?!text.trim():!files.length))" @click="submitTask">{{loading?'处理中…':editingTask?'保存':'创建任务'}}</button></footer></section></div>
+<section v-if="pageSection==='assetlinks'" class="ocv-asset-workbench">
+ <header class="ocv-asset-head">
+  <div><h2>龙骨匠</h2><p>资产管理 · 示例数据</p></div>
+  <div class="ocv-segment" role="group" aria-label="资产视图">
+   <button :class="{active:assetView==='assets'}" :aria-pressed="assetView==='assets'" @click="assetView='assets'">资产档案</button>
+   <button :class="{active:assetView==='document'}" :aria-pressed="assetView==='document'" @click="assetView='document'">资产文档</button>
+  </div>
+ </header>
+ <div class="ocv-asset-filters">
+  <div class="ocv-segment" role="group" aria-label="资产类型">
+   <button v-for="type in ['','角色','场景','道具']" :key="type" :class="{active:assetType===type}" :aria-pressed="assetType===type" @click="assetType=type">{{type||'全部'}}</button>
+  </div>
+  <label>出场剧集 <select v-model="assetEpisode"><option :value="0">整部作品</option><option v-for="(title,i) in assetEpisodes" :key="title" :value="i+1">第{{i+1}}集 · {{title}}</option></select></label>
+  <input type="search" v-model="assetQuery" aria-label="搜索资产" placeholder="搜索资产名称">
+ </div>
+ <div v-if="!assetList.length" class="ocv-asset-empty">没有符合条件的资产</div>
+ <div v-else-if="assetView==='assets'" class="ocv-asset-grid">
+  <nav class="ocv-asset-cards" aria-label="资产档案">
+   <button v-for="asset in assetList" :key="asset.name" :aria-current="activeAsset===asset?'true':null" @click="viewAsset(asset.name)">
+    <span class="ocv-asset-type">{{asset.type}}</span><strong>{{asset.name}}</strong>
+    <small>{{new Set(asset.states.map(state=>state.ep)).size}} 集出场 · {{asset.states.length}} 个状态</small>
+   </button>
+  </nav>
+  <article v-if="activeAsset" class="ocv-asset-detail" :key="activeAsset.name">
+   <header>
+    <h3>{{activeAsset.name}}</h3>
+    <p>{{activeAsset.summary}}</p>
+   </header>
+   <h4>剧情时间轴</h4>
+   <ol class="ocv-asset-timeline">
+    <li v-for="(state,index) in activeAsset.states" :key="index" :class="{current:assetEpisode===state.ep}">
+     <div class="ocv-asset-when"><strong>第{{state.ep}}集 · {{assetEpisodes[state.ep-1]}}</strong><small>{{state.at}}</small></div>
+     <div class="ocv-asset-state">
+      <p class="ocv-asset-scene">{{state.scene}}</p>
+      <h5>{{state.look}}</h5><p>{{state.event}}</p>
+      <dl><dt>连续性</dt><dd>{{state.carry}}</dd><dt>素材关联</dt><dd>{{state.ref}}</dd></dl>
+     </div>
+    </li>
+   </ol>
+  </article>
+ </div>
+ <section v-else class="ocv-asset-doc">
+  <header><h3>{{assetEpisode?'第'+assetEpisode+'集资产表':'全剧资产总表'}}</h3><span>{{assetDocument.length}} 条状态记录</span></header>
+  <div class="ocv-table-wrap" tabindex="0" aria-label="资产状态表">
+   <table>
+    <thead><tr><th>资产</th><th>剧集 / 出场场景</th><th>样式与状态</th><th>剧情变化</th><th>连续性</th><th>关联素材</th></tr></thead>
+    <tbody><tr v-for="(row,i) in assetDocument" :key="i">
+     <td><button @click="viewAsset(row.name)">{{row.name}}</button><small>{{row.type}}</small></td>
+     <td>第{{row.ep}}集 · {{row.scene}}<small>{{row.at}}</small></td><td>{{row.look}}</td>
+     <td>{{row.event}}</td><td>{{row.carry}}</td><td>{{row.ref}}</td>
+    </tr></tbody>
+   </table>
+  </div>
+ </section>
+</section>
+<div v-if="creating" class="ocv-create-overlay" @click.self="!loading&&closeCreation()" @keydown.esc="!loading&&closeCreation()"><section class="ocv-create-drawer" role="dialog" aria-modal="true" :aria-label="editingTask?'编辑任务':'新建任务'"><header><h2>{{editingTask?'编辑任务':'新建任务'}}</h2><button aria-label="关闭新建任务" :disabled="loading" @click="closeCreation">×</button></header><div class="ocv-create-fields"><label>项目名称<input v-model="projectTitle" maxlength="80" placeholder="作品名称"></label><label>简介<textarea class="ocv-task-summary" v-model="taskSummary" maxlength="5000" placeholder="故事简介" required></textarea></label><label>章节数量<input v-model.number="taskChapterCount" type="number" min="1" max="10000" required></label><label>封面图<input type="file" accept="image/png,image/jpeg,image/webp" @change="uploadCover"><img v-if="taskCover" :src="taskCover" class="ocv-task-cover-preview" alt="任务封面预览"></label><template v-if="!editingTask"><label>任务编号前缀<input v-model="parameters.taskPrefix" maxlength="20" placeholder="作品名称的拼音首字母"></label><div class="ocv-segment"><button v-for="m in [['novel','小说模式'],['script','剧本模式'],['idea','灵感模式']]" :class="{active:mode===m[0]}" :disabled="loading" @click="changeCreationMode(m[0])">{{m[1]}}</button></div><template v-if="mode==='idea'"><label>灵感与想法<textarea v-model="text" placeholder="描述故事灵感、人物或想法"></textarea></label></template><template v-else><label>{{mode==='novel'?'上传小说文件':'上传剧本文件'}}</label><div class="ocv-create-upload"><input id="ocv-create-files" type="file" accept=".txt,.md,.zip" multiple :disabled="loading" @change="uploadCreation"><p>TXT / Markdown / ZIP</p><small>{{mode==='novel'?'可上传整本小说，或每章一个文本文件的 ZIP。':'可上传整份剧本，或每集一个文本文件的 ZIP。'}}</small></div><div v-if="files.length" class="ocv-uploaded-files"><div v-for="f in files" :key="f.name"><span>{{f.name}}</span><small>{{f.content.length}} 字</small></div></div></template></template><details v-if="!editingTask" class="ocv-create-params"><summary>生成参数</summary><label v-for="(label,key) in {model:'视频模型',ratio:'比例',resolution:'输出规格',style:'风格'}">{{label}}<input v-model="parameters[key]"></label></details><p v-if="error" class="ocv-create-error" role="alert">{{error}}</p></div><footer><button :disabled="loading" @click="closeCreation">取消</button><button class="primary" :disabled="loading||!projectTitle.trim()||!taskSummary.trim()||!taskCover||taskChapterCount<1||(!editingTask&&(mode==='idea'?!text.trim():!files.length))" @click="submitTask">{{loading?'处理中…':editingTask?'保存':'创建任务'}}</button></footer></section></div>
 <section v-if="pageSection==='taskmanage'" class="ocv-task-hub"><div class="ocv-hub-toolbar"><input v-model="search" type="search" placeholder="搜索任务" aria-label="搜索任务"><select v-model="statusFilter" aria-label="任务状态"><option value="all">全部任务</option><option value="working">制作中</option><option value="ready">提示词就绪</option></select><select v-model="sortBy" aria-label="任务排序"><option value="updated">最近更新</option><option value="name">名称排序</option></select><span></span><button class="primary" @click="newCreation">新建任务</button></div><div class="ocv-hub-body"><aside class="ocv-hub-tasks" aria-label="任务列表"><button v-for="item in filteredHistory" :key="item.id" :class="{active:creation===item.id&&!manager}" :disabled="loading" @contextmenu.prevent.stop="openTaskMenu(item,$event)" @click="episodeSearch='';openCreation(item)"><img v-if="item.cover" :src="item.cover" class="ocv-task-thumb" alt=""><strong>{{item.title}}</strong><small>{{item.episodeCount}} 集</small><span class="ocv-task-more" role="button" tabindex="0" aria-label="任务操作" @click.stop="openTaskMenu(item,$event)" @keydown.enter.stop="openTaskMenu(item,$event)">⋯</span></button><p v-if="!filteredHistory.length&&!historyLoading" class="ocv-muted">暂无任务</p></aside><main class="ocv-hub-episodes"><div class="ocv-hub-search"><input v-model="episodeSearch" type="search" placeholder="搜索集名称或编号" aria-label="搜索剧集"></div><div v-if="data?.exists&&!manager" class="ocv-small-episodes"><button v-for="r in visibleEpisodes" :key="r.id" :title="episodeLabel(r)" :disabled="loading" @click="openEpisode(r.id)">{{episodeLabel(r)}}</button><button class="ocv-add-episode" :disabled="loading" @click="newEpisodeDialog=true">＋ 新建集</button></div><p v-else-if="historyLoading" class="ocv-muted">正在加载…</p></main></div></section>
 <div v-if="taskMenu" class="ocv-task-menu" role="menu" :style="{left:taskMenu.x+'px',top:taskMenu.y+'px'}" @click.stop><button role="menuitem" @click="taskCommand('details')">详情</button><button role="menuitem" @click="taskCommand('rename')">重命名</button><button role="menuitem" @click="taskCommand('edit')">编辑</button><button role="menuitem" class="ocv-danger" @click="taskCommand('delete')">删除</button></div>
 <div v-if="taskOperation" class="ocv-scrim" @click.self="taskOperation=null"><section class="ocv-new-episode-dialog" role="dialog" :aria-label="taskOperation.command==='delete'?'删除任务':'重命名任务'" aria-modal="true"><h2>{{taskOperation.command==='delete'?'删除任务':'重命名任务'}}</h2><p v-if="taskOperation.command==='delete'">删除“{{taskOperation.item.title}}”？任务及剧集记录将标记为已删除。</p><label v-else>名称<input v-model="renameValue" maxlength="80"></label><footer><button :disabled="loading" @click="taskOperation=null">取消</button><button :disabled="loading||!renameValue.trim()" class="primary" @click="runTaskOperation">确认</button></footer></section></div>
