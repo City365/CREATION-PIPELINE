@@ -231,6 +231,7 @@ async def main():
                 async def asset_list(route):
                     await route.fulfill(json={'ok': True, 'data': {'root': 'D:/assets', 'files': [
                         {'name': '站台.png', 'media': 'image', 'rel': '素材/场景/站台.png', 'url': '/missing-test-image.png'},
+                        {'name': '街道.png', 'media': 'image', 'rel': '素材/场景/街道.png', 'url': '/missing-test-image.png'},
                     ]}})
                 assets_route = '**/api/assets/dir?*'
                 await page.route(assets_route, asset_list)
@@ -249,11 +250,23 @@ async def main():
                 detail = page.get_by_role('dialog', name='第1集-镜头01')
                 await detail.get_by_role('heading', name='参考图').wait_for()
                 await detail.get_by_role('button', name='编辑', exact=True).click()
+                await page.route(assets_route, asset_list)
+                picker = page.get_by_role('dialog', name='从项目素材库选择图片')
+                await detail.get_by_role('button', name='替换图 1', exact=True).click()
+                await picker.get_by_role('button', name='街道.png').click()
+                await detail.get_by_role('button', name='添加图片').click()
+                await picker.get_by_role('button', name='站台.png').click()
+                await detail.get_by_role('button', name='删除图 2', exact=True).click()
+                assert '街道.png' in await detail.locator('figcaption').inner_text()
+                await page.unroute(assets_route, asset_list)
                 await page.get_by_label('分镜名称').fill('镜头验收')
                 await page.get_by_role('button', name='保存任务').click()
                 await page.get_by_role('heading', name='镜头验收').wait_for()
                 await page.reload()
                 await page.get_by_role('heading', name='镜头验收').wait_for()
+                saved = await api(url)
+                images = json.loads(saved['documents']['json'])['items'][0]['images']
+                assert [image['path'] for image in images] == ['D:/assets/素材/场景/街道.png']
                 await page.get_by_role('button', name='查看任务参数').click()
                 assert await page.get_by_label('前置提示词（风格）').input_value() == '验收风格'
             await check('技能6整理、逐镜表单与数据库刷新恢复', json_page)

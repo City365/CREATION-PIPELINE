@@ -203,23 +203,6 @@
    </section>
   </div>
   <p v-else class="ocv-muted ocv-batch-review-empty">{{conversion.result?'任务 JSON 格式无效，请打开 JSON 检查。':'请先按技能 6 整理批量任务。'}}</p>
-  <dialog ref="batchAssetDialog" class="ocv-batch-asset-dialog ocv-new-episode-dialog" aria-label="从项目素材库选择图片"
-   @close="!batchAssetDialog?.open&&(batchAssetTarget=null)">
-   <header><h2>从项目素材库选择图片</h2><button type="button" @click="batchAssetDialog.close()">关闭</button></header>
-   <input v-model="batchAssetQuery" type="search" aria-label="搜索素材" placeholder="搜索素材名称或分类" autofocus>
-   <p v-if="batchAssetBusy" role="status">正在读取素材库…</p>
-   <p v-else-if="batchAssetError" role="alert">{{batchAssetError}}</p>
-   <div v-else-if="visibleBatchAssets.length" class="ocv-batch-asset-grid">
-    <button v-for="asset in visibleBatchAssets" :key="asset.rel" type="button" :title="asset.name" @click="selectBatchAsset(asset)">
-     <img :src="asset.url" alt="" loading="lazy"><span>{{asset.name}}</span>
-    </button>
-   </div>
-   <p v-else>没有匹配的图片</p>
-  </dialog>
-  <dialog ref="batchImageDialog" class="ocv-batch-image-dialog" aria-label="参考图预览">
-   <header><strong>{{batchImage?batchImageName(batchImage.path):''}}</strong><button @click="batchImageDialog.close()">关闭</button></header>
-   <img v-if="batchImage" :src="batchImageUrl(batchImage.path)" :alt="batchImageName(batchImage.path)">
-  </dialog>
  </div>
 </template>
 <template v-else-if="tab==='generation'">
@@ -252,12 +235,26 @@
     <label>时长（秒）<input type="number" min="1" max="15" v-model.number="taskForm.item.duration"></label>
     <label>前置提示词（风格）<textarea rows="3" :value="taskForm.item.prefixPrompt??parameters.style??''" @input="taskForm.item.prefixPrompt=$event.target.value"></textarea></label>
     <label>视频提示词<textarea rows="8" v-model="taskForm.item.prompt"></textarea></label>
-    <div v-for="(image,i) in taskForm.item.images" :key="i">
-     <label>参考图 {{i+1}}<input v-model="image.path"></label>
-     <label>参考说明<input v-model="image.note"></label>
-     <button type="button" @click="taskForm.item.images.splice(i,1)">移除参考图</button>
+    <section class="ocv-batch-task-images">
+    <div class="ocv-batch-ref-heading">
+     <h3>参考图</h3>
+     <button type="button" :disabled="loading||taskForm.item.images.length>=9" @click="openBatchAssetPicker()">添加图片</button>
     </div>
-    <button type="button" @click="(taskForm.item.images ||= []).push({path:'',note:''})">添加参考图</button>
+    <div v-if="taskForm.item.images.length" class="ocv-batch-ref-grid">
+     <figure v-for="(image,index) in taskForm.item.images" :key="image.path+index">
+      <button class="ocv-batch-ref-thumb" type="button" :aria-label="'放大图 '+(index+1)" @click="previewBatchImage(image)">
+       <img :src="batchImageUrl(image.path)" :alt="batchImageName(image.path)" loading="lazy" @error="$event.target.hidden=true">
+       <span>图 {{index+1}}</span>
+      </button>
+      <figcaption :title="image.note||batchImageName(image.path)">图 {{index+1}} · {{batchImageName(image.path)}}</figcaption>
+      <div class="ocv-batch-ref-actions">
+       <button type="button" :disabled="loading" :aria-label="'替换图 '+(index+1)" @click="openBatchAssetPicker(index)">替换</button>
+       <button type="button" :disabled="loading" :aria-label="'删除图 '+(index+1)" @click="removeBatchImage(index)">删除</button>
+      </div>
+     </figure>
+    </div>
+    <p v-else class="ocv-muted">暂无参考图</p>
+    </section>
     <p v-if="taskForm.error" class="ocv-alert" role="alert">{{taskForm.error}}</p>
     <footer class="ocv-batch-card-actions">
      <button type="button" :disabled="loading" @click="batchTaskDialog.close()">取消</button>
@@ -290,4 +287,21 @@
 <template v-else-if="tab==='board'"><div class="ocv-section-head"><div><h2>分镜</h2><p>{{shots.length}} 镜 · {{total}} 秒 · {{scenes.length}} 场</p></div><span></span><div class="ocv-segment"><button :class="{active:layout==='cards'}" @click="layout='cards'">卡片</button><button :class="{active:layout==='list'}" @click="layout='list'">列表</button></div><button @click="edit()">编辑原文</button></div><section class="ocv-paper ocv-blocking" v-for="block in episode.board?.blocking"><h3>场景站位 · {{block.scene}} · {{block.place}}</h3><p v-for="row in block.rows"><b>{{row[0]}}：</b>{{row[1]}}</p></section><div class="ocv-summary ocv-four"><div><label>总时长</label><b>{{total}} <small>秒</small></b></div><div><label>平均镜长</label><b>{{avg}} <small>秒</small></b></div><div><label>近景类</label><b>{{closeShare}}<small>%</small></b></div><div><label>场次</label><b>{{scenes.length}} <small>场</small></b></div></div><section class="ocv-paper ocv-rhythm"><div class="ocv-section-head"><h3>节奏条</h3><p>宽度 = 时长，颜色 = 景别；点一格查看该镜</p></div><div class="ocv-strip"><button v-for="s in shots" :style="{flex:s.sec||1}" :class="scaleClass(s)" :title="s.title+' · '+s.sec+'秒'" @click="selected=s">{{shotNumber(s)}}</button></div><p class="ocv-muted">远景 / 全景　中景　近景 / 特写</p></section><div class="ocv-scene-filters"><button @click="scene=''" :class="{active:!scene}">全部</button><button v-for="s in scenes" @click="scene=s.id" :class="{active:scene===s.id}">{{s.id.split('-').pop()}} {{s.place}}</button></div><div v-if="layout==='cards'" class="ocv-shots"><button v-for="s in filtered" class="ocv-paper ocv-shot" @click="selected=s"><div class="ocv-shot-placeholder"><svg viewBox="0 0 90 140" aria-hidden="true"><circle cx="45" cy="38" r="12"/><path d="M22 100V78Q22 54 45 54T68 78V100Z"/></svg><small>{{s.scale||'景别未写'}}</small><b>{{s.sec}}s</b></div><div><header><small>{{s.n}}</small><h3>{{s.title}}</h3></header><div class="ocv-pills"><span>{{s.scale||'未写景别'}}</span><span>{{s.moveKind||'运镜未写'}}</span><span>{{s.sec}} 秒</span></div><dl><dt>起</dt><dd>{{s.start}}</dd><dt>动</dt><dd>{{s.action}}</dd><dt>终</dt><dd>{{s.end}}</dd></dl><p class="ocv-sound">声音 · {{s.sound||'未写'}}</p></div></button></div><div v-else class="ocv-paper ocv-table-wrap"><table><thead><tr><th>镜号</th><th>标题</th><th>时长</th><th>景别 / 运镜</th><th>起始 → 结束</th><th>声音</th></tr></thead><tbody><tr v-for="s in filtered" tabindex="0" @click="selected=s" @keydown.enter="selected=s"><td>{{s.n}}</td><td>{{s.title}}</td><td>{{s.sec}}s</td><td>{{s.scale}} / {{s.moveKind}}</td><td>{{s.start}} → {{s.end}}</td><td>{{s.sound}}</td></tr></tbody></table></div></template>
 <template v-else-if="tab==='prompts'"><div class="ocv-section-head"><div><h2>生成提示词</h2><p>保留原文，按镜头与资产关联</p></div><span></span><button @click="edit()">编辑原文</button></div><div class="ocv-segment"><button :class="{active:promptTab==='video'}" @click="goStep('video')">视频提示词 {{episode.videoPrompts?.length||0}}</button><button :class="{active:promptTab==='image'}" @click="goStep('image')">图片提示词 {{episode.imagePrompts?.length||0}}</button></div><section v-for="p in prompts" class="ocv-paper ocv-prompt"><div class="ocv-section-head"><div><small>{{p.id}}</small><h3>{{p.title}}</h3><p>{{p.sec?p.sec+' 秒 · ':''}}{{p.mode||p.use}}</p></div><span></span><button @click="copy(p.prompt)">复制提示词</button></div><pre>{{p.prompt}}</pre></section></template>
 </div></main></div></div></template>
+  <dialog ref="batchAssetDialog" class="ocv-batch-asset-dialog ocv-new-episode-dialog" aria-label="从项目素材库选择图片"
+   @close="!batchAssetDialog?.open&&(batchAssetTarget=null)">
+   <header><h2>从项目素材库选择图片</h2><button type="button" @click="batchAssetDialog.close()">关闭</button></header>
+   <input v-model="batchAssetQuery" type="search" aria-label="搜索素材" placeholder="搜索素材名称或分类" autofocus>
+   <p v-if="batchAssetBusy" role="status">正在读取素材库…</p>
+   <p v-else-if="batchAssetError" role="alert">{{batchAssetError}}</p>
+   <div v-else-if="visibleBatchAssets.length" class="ocv-batch-asset-grid">
+    <button v-for="asset in visibleBatchAssets" :key="asset.rel" type="button" :title="asset.name" @click="selectBatchAsset(asset)">
+     <img :src="asset.url" alt="" loading="lazy"><span>{{asset.name}}</span>
+    </button>
+   </div>
+   <p v-else>没有匹配的图片</p>
+  </dialog>
+  <dialog ref="batchImageDialog" class="ocv-batch-image-dialog" aria-label="参考图预览">
+   <header><strong>{{batchImage?batchImageName(batchImage.path):''}}</strong><button @click="batchImageDialog.close()">关闭</button></header>
+   <img v-if="batchImage" :src="batchImageUrl(batchImage.path)" :alt="batchImageName(batchImage.path)">
+  </dialog>
 <div v-if="selected" class="ocv-scrim" @click.self="selected=null"><aside class="ocv-drawer" role="dialog" aria-modal="true" aria-label="镜头详情"><header><small>{{selected.id}}</small><button @click="selected=null" aria-label="关闭详情">×</button></header><h2>{{selected.title}}</h2><div class="ocv-pills"><span>{{selected.sec}} 秒</span><span>{{selected.scale}}</span><span>{{selected.moveKind}}</span></div><section v-for="(value,key) in {景别机位:selected.framing,运镜:selected.move,起始:selected.start,画面动作:selected.action,结束:selected.end,声音:selected.sound,画面文字:selected.screenText}"><h4>{{key}}</h4><p>{{value||'未写'}}</p></section><section><h4>视觉依据</h4><p v-for="b in selected.basis">{{b.cat}} · {{b.name}}：{{b.ctl}}</p></section><section><h4>参考图绑定</h4><p v-for="r in selected.refs">{{r.id}} · {{r.name}} · {{r.use}}</p><p class="ocv-muted">只显示文档绑定，不按文件名猜测素材。</p></section><section v-if="selected.keyframe"><h4>冻结关键帧提示词</h4><pre>{{selected.keyframe}}</pre></section><section v-if="shotPrompt"><h4>视频提示词</h4><button @click="copy(shotPrompt.prompt)">复制</button><pre>{{shotPrompt.prompt}}</pre></section><button @click="selected=null;edit('分镜.md')">在分镜原文中编辑</button></aside></div></div>

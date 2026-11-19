@@ -106,9 +106,13 @@ const batchGroups=computed(()=>{
  return batchDraft.value?.items.map((_,index)=>groups?.length===batchDraft.value.items.length
   ?groups[index].id:'G'+String(index+1).padStart(2,'0'))||[];
 });
+const editableBatchItem=computed(()=>tab.value==='generation'?taskForm.value?.item:batchItem.value);
+function writeBatchReferences(){
+ if(tab.value==='json')workflowData.value.json.result=JSON.stringify(batchDraft.value,null,2);
+}
 async function openBatchAssetPicker(index=null){
- if(!batchItem.value||loading.value)return;
- const target={index,item:batchItem.value};
+ if(!editableBatchItem.value||loading.value)return;
+ const target={index,item:editableBatchItem.value};
  batchAssetTarget.value=target;
  batchAssetQuery.value='';
  batchAssets.value=[];
@@ -129,17 +133,18 @@ async function openBatchAssetPicker(index=null){
 }
 function selectBatchAsset(asset){
  const target=batchAssetTarget.value;
- if(target?.item!==batchItem.value)return;
- const images=[...batchItem.value.images];
+ if(!target||target.item!==editableBatchItem.value)return;
+ const images=[...target.item.images];
  const index=target.index??images.length;
  if(index>=9)return;
  const note=images[index]?.note||'<Picture '+(index+1)+'> '+(asset.subject||asset.name);
  images[index]={path:asset.path,note};
- editBatchDraft('images',images);
+ target.item.images=images;
+ writeBatchReferences();
  batchAssetDialog.value.close();
 }
 function removeBatchImage(index){
- const item=batchItem.value;
+ const item=editableBatchItem.value;
  if(!item?.images[index])return;
  const number=index+1;
  const tags=/<Picture\s+(\d+)>|图[ \t]*(\d+)(?!\d)/gi;
@@ -147,14 +152,16 @@ function removeBatchImage(index){
  const prefix=item.prefixPrompt??parameters.value.style??'';
  const texts=[item.prompt,prefix];
  if(texts.some(text=>Array.from(text.matchAll(tags)).some(match=>Number(match[1]||match[2])===number))){
-  toast('图 '+number+' 仍被提示词引用，请先移除对应引用再删除。',true);
+  const message='图 '+number+' 仍被提示词引用，请先移除对应引用再删除。';
+  if(tab.value==='generation'&&taskForm.value)taskForm.value.error=message;
+  else toast(message,true);
   return;
  }
  const renumber=text=>text.replace(tags,(tag,picture,figure)=>{
   const value=Number(picture||figure);
   return value>number?tag.replace(/\d+/,String(value-1)):tag;
  });
- const batch=batchDraft.value;
+ if(tab.value==='generation'&&taskForm.value)taskForm.value.error='';
  for(const field of drafts){
    const text=field==='prefixPrompt'?prefix:item.prompt;
   const updated=renumber(text);
@@ -162,7 +169,7 @@ function removeBatchImage(index){
  }
  item.images=item.images.filter((_,i)=>i!==index)
   .map(image=>({...image,note:renumber(image.note||'')}));
- workflowData.value.json.result=JSON.stringify(batch,null,2);
+ writeBatchReferences();
 }
 const taskForm=ref(null),batchTaskDialog=ref(null);
 async function editBatchTask(index,editing=false){
