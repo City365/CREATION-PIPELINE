@@ -247,7 +247,7 @@ async def main():
                 assert json.loads(saved['documents']['json'])['items'][0]['images'][0]['path'] == 'D:/assets/素材/场景/站台.png'
                 await page.get_by_role('button', name='参考生视频').click()
                 await page.get_by_role('button', name='详情', exact=True).click()
-                detail = page.get_by_role('dialog', name='第1集-镜头01')
+                detail = page.locator('dialog.ocv-batch-task-dialog')
                 await detail.get_by_role('heading', name='视频提示词').wait_for()
                 await detail.get_by_role('heading', name='成片').wait_for()
                 await detail.get_by_role('button', name='编辑提示词', exact=True).click()
@@ -261,10 +261,10 @@ async def main():
                 assert '街道.png' in await detail.locator('figcaption').inner_text()
                 await page.unroute(assets_route, asset_list)
                 await page.get_by_label('分镜名称').fill('镜头验收')
-                await page.get_by_role('button', name='保存任务').click()
-                await page.get_by_role('heading', name='镜头验收').wait_for()
+                await page.get_by_role('button', name='仅保存').click()
+                await page.get_by_role('heading', name='镜头验收', exact=True).wait_for()
                 await page.reload()
-                await page.get_by_role('heading', name='镜头验收').wait_for()
+                await page.get_by_role('heading', name='镜头验收', exact=True).wait_for()
                 saved = await api(url)
                 images = json.loads(saved['documents']['json'])['items'][0]['images']
                 assert [image['path'] for image in images] == ['D:/assets/素材/场景/街道.png']

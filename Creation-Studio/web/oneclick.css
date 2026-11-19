@@ -51,16 +51,6 @@
 .ocv-create-fields textarea.ocv-task-summary{min-height:100px;height:100px}.ocv-task-cover-preview{height:150px;max-width:130px;object-fit:cover;border-radius:5px;border:1px solid var(--line)}.ocv-task-thumb{width:30px;height:42px;object-fit:cover;border-radius:3px;flex:none}.ocv-task-more{padding:0 4px;font-size:20px;color:var(--muted)}.ocv-task-menu{position:fixed;z-index:1300;width:160px;background:var(--paper);border:1px solid var(--line);border-radius:6px;padding:5px;box-shadow:0 6px 20px rgba(0,0,0,.12)}.ocv-task-menu button{display:block;width:100%;border:0;text-align:left;border-radius:3px;padding:9px 12px}.ocv-task-menu button:hover{background:var(--wmd-bg-0)}.ocv-task-menu .ocv-danger{color:var(--wmd-danger,#ad4537)}.ocv-detail-cover{width:160px;aspect-ratio:2/3;object-fit:cover;border-radius:6px;margin-bottom:18px}.ocv-task-description{white-space:pre-wrap;overflow-wrap:anywhere}.ocv-create-fields dl{display:grid;grid-template-columns:90px minmax(0,1fr);gap:12px;font-size:13px}.ocv-create-fields dt{color:var(--muted)}.ocv-create-fields dd{margin:0;overflow-wrap:anywhere}
 .ocv-section-placeholder{padding:24px}.ocv-section-placeholder h2{font-size:20px;margin:0 0 12px}.ocv-section-placeholder p{color:var(--muted)}
 
-.ocv-batch-list { display: grid; gap: 12px; }
-.ocv-batch-card { padding: 16px; }
-.ocv-batch-card footer { border-top: 1px solid var(--wmd-border, #d8e6df); padding-top: 10px; }
-.ocv-batch-body { display: grid; grid-template-columns: minmax(0, 1fr) minmax(120px, 22%); gap: 16px; padding: 8px 0 12px; }
-.ocv-batch-body h3 { margin: 0 0 6px; }
-.ocv-batch-summary { display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; white-space: pre-line; overflow-wrap: anywhere; }
-.ocv-batch-preview { aspect-ratio: 16 / 9; align-self: start; display: grid; place-items: center; background: var(--wmd-bg, #f0f6f3); border-radius: 8px; }
-.ocv-batch-form { display: grid; gap: 10px; padding-top: 12px; }
-.ocv-batch-form label { display: grid; gap: 4px; }
-.ocv-batch-form input, .ocv-batch-form textarea { box-sizing: border-box; width: 100%; }
 .ocv-batch-warnings { margin-bottom: 10px; }
 
 .ocv-board-page { display:flex; flex-direction:column; height:100%; min-height:0; gap:12px; }
@@ -202,8 +192,5 @@
 .ocv-batch-task-dialog:not([open]) { display:none; }
 .ocv-batch-task-dialog::backdrop { background:color-mix(in srgb,var(--wmd-overlay) 82%,transparent); backdrop-filter:blur(14px) saturate(140%); }
 .ocv-batch-task-dialog > .modal-head,.ocv-batch-task-dialog > .modal-foot { flex:none; }
-.ocv-batch-task-body { padding:18px 20px; overflow:auto; }
 .ocv-batch-task-detail { gap:0; }
 .ocv-batch-video-empty { color:#fff; }
-.ocv-batch-card-actions { display:flex; gap:8px; align-items:center; }
-.ocv-batch-task-body > footer { justify-content:flex-end; margin-top:12px; }
