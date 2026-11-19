@@ -2,7 +2,7 @@
 <div v-if="error" class="ocv-alert" role="alert">{{error}} <button @click="manager?showManager():refresh()">重试</button></div><div v-if="notice" class="ocv-notice" role="status">{{notice}}<button @click="notice=''">×</button></div><div v-if="loading&&!data&&!manager" class="ocv-loading">正在读取内容…</div>
 <section v-if="pageSection==='assetlinks'" class="ocv-asset-workbench">
  <header class="ocv-asset-head">
-  <div><h2>龙骨匠</h2><p>资产管理 · 示例数据</p></div>
+  <div><h2>资产管理</h2><p>龙骨匠 · 示例数据</p></div>
   <div class="ocv-segment" role="group" aria-label="资产视图">
    <button :class="{active:assetView==='assets'}" :aria-pressed="assetView==='assets'" @click="assetView='assets'">资产档案</button>
    <button :class="{active:assetView==='document'}" :aria-pressed="assetView==='document'" @click="assetView='document'">资产文档</button>
@@ -18,6 +18,7 @@
  <div v-if="!assetList.length" class="ocv-asset-empty">没有符合条件的资产</div>
  <div v-else-if="assetView==='assets'" class="ocv-asset-grid">
   <nav class="ocv-asset-cards" aria-label="资产档案">
+   <div class="ocv-asset-directory-head"><strong>资产目录</strong><span>{{assetList.length}}</span></div>
    <button v-for="asset in assetList" :key="asset.name" :aria-current="activeAsset===asset?'true':null" @click="viewAsset(asset.name)">
     <span class="ocv-asset-type">{{asset.type}}</span><strong>{{asset.name}}</strong>
     <small>{{new Set(asset.states.map(state=>state.ep)).size}} 集出场 · {{asset.states.length}} 个状态</small>
@@ -25,7 +26,7 @@
   </nav>
   <article v-if="activeAsset" class="ocv-asset-detail" :key="activeAsset.name">
    <header>
-    <h3>{{activeAsset.name}}</h3>
+    <div class="ocv-asset-title"><h3>{{activeAsset.name}}</h3><span class="ocv-asset-type">{{activeAsset.type}}</span></div>
     <p>{{activeAsset.summary}}</p>
    </header>
    <h4>剧情时间轴</h4>
