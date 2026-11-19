@@ -154,10 +154,11 @@
 
 .ocv-batch-review { padding:5px; box-sizing:border-box; }
 .ocv-batch-review-toolbar { display:flex; flex-wrap:wrap; gap:8px; flex:none; }
-.ocv-batch-review-grid { display:grid; grid-template-columns:clamp(68px,9.5%,108px) minmax(0,1fr); flex:1 1 0; min-height:0; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
-.ocv-batch-review-nav { padding:8px; overflow:auto; border-right:1px solid var(--line); background:var(--wmd-bg-2); }
-.ocv .ocv-batch-review-nav button { display:block; width:100%; padding:9px 10px; text-align:left; overflow-wrap:anywhere; margin-bottom:3px; border-color:transparent; background:transparent; }
-.ocv .ocv-batch-review-nav button[aria-current="true"] { border-color:var(--wmd-border-strong); background:var(--paper); font-weight:600; }
+.ocv-batch-review-grid { display:grid; grid-template-columns:72px minmax(0,1fr); flex:1 1 0; min-height:0; border:1px solid var(--line); border-radius:8px; overflow:hidden; }
+.ocv-batch-review-nav { display:flex; flex-direction:column; gap:4px; padding:7px; overflow:auto; border-right:1px solid var(--line); background:var(--paper); scrollbar-width:thin; }
+.ocv .ocv-batch-review-nav button { flex:none; width:100%; min-height:32px; padding:4px; text-align:center; font-size:13px; font-variant-numeric:tabular-nums; border-color:transparent; border-radius:5px; background:transparent; color:var(--wmd-text-2); }
+.ocv .ocv-batch-review-nav button:hover { background:var(--wmd-bg-2); color:var(--ink); }
+.ocv .ocv-batch-review-nav button[aria-current="true"] { background:var(--wmd-accent-soft); color:var(--ink); font-weight:700; }
 .ocv-batch-review-content { min-width:0; overflow:auto; padding:16px; }
 .ocv-batch-review-content h3 { margin:0 0 12px; font-size:15px; }
 .ocv-batch-review-content label { display:grid; gap:8px; margin-top:16px; font-size:14px; font-weight:600; color:var(--ink); }
@@ -181,7 +182,7 @@
 }
 @media(max-width:600px) {
  .ocv-batch-review-grid { grid-template-columns:minmax(0,1fr); grid-template-rows:auto minmax(0,1fr); }
- .ocv-batch-review-nav { display:flex; gap:5px; border-right:0; border-bottom:1px solid var(--line); }
+ .ocv-batch-review-nav { flex-direction:row; gap:5px; border-right:0; border-bottom:1px solid var(--line); }
  .ocv .ocv-batch-review-nav button { width:auto; white-space:nowrap; flex:none; }
 }
 .ocv-batch-ref-heading { display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:12px; }
