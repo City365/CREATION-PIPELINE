@@ -10,7 +10,7 @@ const resolver = fs.readFileSync(path.join(__dirname,'adapters','doubao-official
 // 豆包页面的默认选择器：账号没单独配置时也要能跑，不能因为换了账号就报“未配置选择器”。
 // 账号高级设置里的值优先覆盖这里。
 const DOUBAO_DEFAULTS={
-  editor:'[data-testid="chat_input_input"] [contenteditable="true"]',
+  editor:'[data-testid="chat_input_input"]:is([contenteditable="true"],textarea), [data-testid="chat_input_input"] :is([contenteditable="true"],textarea), [contenteditable="true"][data-placeholder*="发消息"], textarea[placeholder*="发消息"], .tiptap.ProseMirror[contenteditable="true"]',
   send:'[data-testid="chat_input_send_button"]',
   newChat:'[role="button"]:has-text("新对话")',
   upload:'input[data-testid="upload-file-input"]',
@@ -21,7 +21,11 @@ const DOUBAO_DEFAULTS={
   ratioControl:'[data-input-engine-actionbar-render-entry-key="video-generation-params-panel"]',
 };
 function selectorsFor(platform, account={}){
-  return {...(platform==='doubao'?DOUBAO_DEFAULTS:{}), ...(account.selectors||{})};
+  const selectors = {...(platform==='doubao'?DOUBAO_DEFAULTS:{}), ...(account.selectors||{})};
+  if (platform === 'doubao' && selectors.editor === '[data-testid="chat_input_input"] [contenteditable="true"]') {
+    selectors.editor = DOUBAO_DEFAULTS.editor;
+  }
+  return selectors;
 }
 // 确认和催促都用语义相近的多种说法，避免同一句固定话术反复出现。
 // 每次从洗牌袋里取一条，同一进程内不会连续重复；重启后重新随机。
@@ -60,6 +64,13 @@ const pickConfirmText=makePhrasePicker(CONFIRM_TEXTS);
 const pickPushText=makePhrasePicker(PUSH_TEXTS);
 async function firstVisible(page, selector, timeout=15000) {  const end=Date.now()+timeout;
   while(Date.now()<end) {
+    const url = new URL(page.url());
+    if (url.hostname === 'www.doubao.com' && url.pathname.startsWith('/security/')) {
+      const reason = url.pathname === '/security/doubao-region-ban'
+        ? '豆包拒绝当前网络所在地区'
+        : '豆包要求登录或安全验证';
+      throw new Error(reason + '，视频任务尚未提交（' + url.pathname + '）');
+    }
     const locator=page.locator(selector); const count=await locator.count();
     for(let i=0;i<count;i++) if(await locator.nth(i).isVisible()) return locator.nth(i);
     await wait(200);
@@ -334,7 +345,10 @@ async function submitText(page, text, selectors, signal, beforeSend, referenceFi
   // 只有显式 DBM_NATIVE_MENTIONS=1 才回到 bindReferences 的敲 @ → 选候选 → 核验芯片链路。
   const mentions=require('./adapters/doubao-mentions');
   const binding=(referenceFiles && mentions.nativeMentionsEnabled()) ? await mentions.bindReferences(page,editor,text,referenceFiles,signal) : null;
-  if(!binding)await editor.fill(mentions.pictureTagsToText(text));
+  if (!binding) {
+    await editor.fill(mentions.pictureTagsToText(text));
+    if (!(await readEditor(editor))) throw new Error('提示词没有留在输入框里，已停止提交');
+  }
   signal.throwIfAborted();
   if(beforeSend && await beforeSend(binding)===false)return binding;
   await clickSend(page,selectors,editor);
@@ -493,11 +507,15 @@ async function warmUpConversation({page,task,selectors,signal,update=()=>{},warm
 function inputOrder(){const raw=String(process.env.DBM_INPUT_ORDER||'params-first').trim().toLowerCase();
   return raw==='text-first'?'text-first':'params-first';}
 
+async function readEditor(editor) {
+  return (await editor.evaluate(element => element.matches('input,textarea') ? element.value : element.innerText).catch(() => '') || '').trim();
+}
+
 // 文本已经在输入框里时，直接发送（带一次空文本保护）。
 async function submitPrepared(page,selectors,signal,beforeSend){
   signal.throwIfAborted();
   const editor=await firstVisible(page,selectors.editor || 'textarea,[contenteditable="true"]');
-  const text=String(await editor.innerText().catch(()=>'')).trim();
+  const text=await readEditor(editor);
   if(!text)throw new Error('提示词没有留在输入框里，已停止提交');
   signal.throwIfAborted();
   if(beforeSend && await beforeSend()===false)return;
@@ -522,7 +540,7 @@ async function prepareInputs(page,task,selectors,signal,platform,update=()=>{}) 
     update({status:'configuring',message:'参考图已上传，写入视频提示词',progress:4,inputOrder:order});
     await editor.fill(task.prompt||'');
     await wait(300,undefined,{signal});
-    const typedBeforeMode=String(await editor.innerText().catch(()=>'')).trim();
+    const typedBeforeMode=await readEditor(editor);
     update({status:'configuring',message:'图文就位，点「视频生成」进入视频模式',progress:6,inputOrder:order});
     const modeProof=await applyOptions(page,task,selectors,signal,{update,phase:'mode'});
     update({videoMode:modeProof.applied,modeProof,status:'configuring',message:'已进入视频模式，设置参数',progress:7});
@@ -544,7 +562,7 @@ async function prepareInputs(page,task,selectors,signal,platform,update=()=>{}) 
       if(!finalStates.length && cardCount<(task.references||[]).length)throw new Error('参考图没有挂在输入框上，已停止发送');
     }
     // 切换模式有可能清空输入框，立刻回读一次。
-    if(!String(await editor.innerText().catch(()=>'')).trim() && typedBeforeMode){
+    if(!(await readEditor(editor)) && typedBeforeMode){
       await editor.fill(task.prompt||'');
       await wait(300,undefined,{signal});
       update({status:'configuring',message:'进入视频模式后提示词被清空，已重新写入',progress:8,inputOrder:order});
@@ -552,7 +570,7 @@ async function prepareInputs(page,task,selectors,signal,platform,update=()=>{}) 
     update({status:'configuring',message:'最后设置视频参数（模型/时长/比例）',progress:8,inputOrder:order});
     const parameters=await applyOptions(page,task,selectors,signal,{update,phase:'rest'});update({parameters});
     // 切模式/选参数有可能把输入框清空，这里回读一次，空了就补写。
-    const stillThere=String(await editor.innerText().catch(()=>'')).trim();
+    const stillThere=await readEditor(editor);
     let promptReFilled=false;
     if(!stillThere){
       await editor.fill(task.prompt||'');
@@ -657,7 +675,7 @@ function createExecutor({ pool, store, downloads, ffprobe, fixture=false, getDis
           if(binding)update({submittedPrompt:binding.text,referenceBindings:binding.bindings});
           const quota=store.consumeQuota(account.id);update({quotaCharged:true,quotaDate:quota.date});
         },account.platform==='doubao'?task.references:null);
-        if(prepareOnly)return {sent:false,mode:'executor-before-send',text:preparedBinding?.text||task.prompt,bindings:preparedBinding?.bindings||[],parameters:prepared?.parameters,uploadDiagnostics:prepared?.uploadDiagnostics,inputOrder:prepared?.inputOrder||inputOrder(),promptTyped:Boolean(prepared&&prepared.promptTyped)};
+        if(prepareOnly)return {sent:false,mode:'executor-before-send',text:preparedBinding?.text||task.prompt,bindings:preparedBinding?.bindings||[],parameters:prepared?.parameters,uploadDiagnostics:prepared?.uploadDiagnostics,inputOrder:prepared?.inputOrder||inputOrder(),promptTyped:!task.resume};
         const deadline=Date.now()+task.timeoutSeconds*1000;
         let anchorKey='',submittedDeadline=Date.now()+60000, confirmations=0,lastConfirmation='',lastReply='',stableSince=Date.now();
         // 我们发过的任务类消息（暖场 + 确认 + 催促）都要让页面归属检查认出来，不能算成“额外用户消息”。
