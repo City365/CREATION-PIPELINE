@@ -201,7 +201,7 @@
 .ocv-asset-head p { margin:4px 0 0; color:var(--wmd-text-2); }
 .ocv-asset-filters { justify-content:flex-start; margin:16px 0; padding:8px; border:1px solid var(--line); border-radius:8px; background:var(--paper); }
 .ocv-asset-filters label { display:flex; align-items:center; gap:8px; color:var(--wmd-text-2); }
-.ocv-asset-filters select { min-height:34px; padding:4px 8px; border:1px solid var(--line); border-radius:5px; background:var(--paper); color:var(--ink); }
+.ocv-asset-filters select,.ocv-asset-task select { min-height:34px; padding:4px 8px; border:1px solid var(--line); border-radius:5px; background:var(--paper); color:var(--ink); }
 .ocv .ocv-asset-filters input { width:min(100%,225px); margin-inline-start:auto; padding:6px 9px; }
 .ocv .ocv-asset-workbench .ocv-segment button.active { background:var(--wmd-accent-soft); color:var(--ink); font-weight:650; }
 .ocv-asset-grid { display:grid; grid-template-columns:minmax(190px,228px) minmax(0,1fr); gap:14px; align-items:start; }
@@ -245,3 +245,9 @@
  .ocv-asset-directory-head { grid-column:1/-1; }
  .ocv-asset-timeline { --time-width:92px; padding-inline:10px; }
 }
+
+.ocv-asset-task { display:flex; align-items:center; gap:8px; margin-inline-start:auto; }
+.ocv-asset-task select { width:min(260px, 58vw); }
+.ocv-asset-refs { display:flex; flex-wrap:wrap; gap:6px; margin-block-start:8px; }
+.ocv-asset-refs img { display:block; width:84px; height:58px; object-fit:cover; border:1px solid var(--line); border-radius:5px; }
+.ocv-asset-doc td a { display:block; overflow-wrap:anywhere; }

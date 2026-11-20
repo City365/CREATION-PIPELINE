@@ -1,43 +1,35 @@
 'use strict';
 (function(){let mounted=null,templatePromise;const {createApp,ref,shallowRef,computed,onMounted,onUnmounted,watch,nextTick}=Vue;
-const assetEpisodes=['开棺','一截骨','匠气'];
-const assetExamples=[
- {name:'沈砚',type:'角色',summary:'木匠，常穿靛蓝短褂。以发式、服装和伤势区分造型。',states:[
-  {ep:1,scene:'校场 → 沈家作坊',at:'进山前',look:'靛蓝短褂 · 右手完好',event:'白天在校场外，夜里回到作坊。',carry:'同一集内发式和短褂一致。',ref:'沈砚 / 木匠短褂'},
-  {ep:1,scene:'城西坡地',at:'起棺时',look:'右手虎口破皮',event:'锤子回弹，右手虎口受伤。',carry:'之后镜头保持右手伤口位置。',ref:'沈砚 / 右手伤势'},
-  {ep:2,scene:'沈家作坊',at:'次日清晨',look:'虎口缠布',event:'伤口简单包扎，继续检查木料。',carry:'伤口可被布条遮盖，位置仍在右手虎口。',ref:'沈砚 / 包扎'},
-  {ep:3,scene:'作坊后院',at:'两日后',look:'袖口沾木屑 · 布条仍在',event:'搬动旧木料后衣袖沾灰。',carry:'只更新衣物状态，保留包扎。',ref:'沈砚 / 后院造型'},
- ]},
- {name:'阿棠',type:'角色',summary:'木匠学徒，随身带小本和炭笔。',states:[
-  {ep:1,scene:'城西告示墙',at:'午后',look:'灰色短打 · 腰挂小本',event:'在告示墙旁记录消息。',carry:'小本挂在腰侧，取用后放回。',ref:'阿棠 / 学徒短打'},
-  {ep:2,scene:'沈家作坊',at:'次日清晨',look:'短打袖口卷起',event:'在木案旁帮忙整理工具。',carry:'仍穿同一套短打，小本留在腰侧。',ref:'阿棠 / 卷袖'},
- ]},
- {name:'沈家作坊',type:'场景',summary:'木案、工具墙和院门构成固定空间。',states:[
-  {ep:1,scene:'作坊内',at:'入夜',look:'木案整齐 · 油灯照明',event:'人物在木案边做工。',carry:'固定木案和工具墙的相对位置。',ref:'作坊 / 夜间常态'},
-  {ep:2,scene:'作坊内',at:'次日',look:'木案新增骨段和木屑',event:'人物开始检查带回的骨段。',carry:'沿用同一空间，仅更新台面陈设。',ref:'作坊 / 检查骨段'},
-  {ep:3,scene:'作坊内',at:'傍晚',look:'工具归位 · 木案清理',event:'收工后整理作坊。',carry:'保持门窗方位和木案位置。',ref:'作坊 / 收工'},
- ]},
- {name:'城西坡地',type:'场景',summary:'坡地、坟坑和远处城墙的相对位置固定。',states:[
-  {ep:1,scene:'坡地',at:'开挖前',look:'薄雾 · 土面完整',event:'两人抵达坡地。',carry:'远景城墙保持在西侧。',ref:'坡地 / 开挖前'},
-  {ep:1,scene:'坡地坟坑',at:'起棺后',look:'坑口敞开 · 露出棺角',event:'挖开浮土。',carry:'土堆保留在坑口外侧。',ref:'坡地 / 起棺后'},
- ]},
- {name:'第四根棺钉',type:'道具',summary:'带细密环纹，剧情变化由位置与表面状态体现。',states:[
-  {ep:1,scene:'城西坡地',at:'开棺时',look:'钉在棺盖远端',event:'前三根拔出，第四根仍留在棺盖。',carry:'钉的位置固定在远端右角。',ref:'棺钉 / 留在棺盖'},
-  {ep:2,scene:'沈家作坊',at:'次日',look:'钉身带暗色痕迹',event:'取出后放到木案上检查。',carry:'环纹和长度沿用原道具。',ref:'棺钉 / 取出后'},
- ]},
-];
-
 const Component={props:['projectId','initialMode'],setup(props){
-const assetView=ref('assets'),assetType=ref(''),assetEpisode=ref(0),assetQuery=ref(''),assetName=ref('沈砚');
-const assetList=computed(()=>assetExamples.filter(asset=>
+const assetView=ref('assets'),assetType=ref(''),assetEpisode=ref(0),assetQuery=ref(''),assetName=ref('');
+const assetTask=ref(''),assetEpisodes=ref([]),assets=ref([]),assetBusy=ref(false),assetError=ref('');
+let assetRequest=0;
+const assetCoverage=computed(()=>assetEpisodes.value.filter(ep=>ep.indexed).length);
+async function loadAssets(id, updateRoute=false){
+ const token=++assetRequest;
+ assetBusy.value=true;assetError.value='';assetEpisodes.value=[];assets.value=[];
+ try{
+  if(!historyLoaded.value)await loadHistory();
+  if(token!==assetRequest)return;
+  const cid=id||history.value.find(item=>item.id===creation.value)?.id||history.value[0]?.id||'';
+  if(cid!==assetTask.value){assetEpisode.value=0;assetQuery.value='';assetName.value='';}
+  assetTask.value=cid;
+  if(updateRoute)writeLocation();
+  if(!cid)return;
+  const result=await request('/projects/'+encodeURIComponent(cid)+'/asset-links');
+  if(token===assetRequest){assetEpisodes.value=result.episodes;assets.value=result.assets;}
+ }catch(e){if(token===assetRequest)assetError.value=e.message;}
+ finally{if(token===assetRequest)assetBusy.value=false;}
+}
+const assetList=computed(()=>assets.value.filter(asset=>
  (!assetType.value||asset.type===assetType.value)
  &&(!assetEpisode.value||asset.states.some(state=>state.ep===assetEpisode.value))
  &&asset.name.includes(assetQuery.value.trim())
 ));
-const activeAsset=computed(()=>assetList.value.find(asset=>asset.name===assetName.value)||assetList.value[0]);
+const activeAsset=computed(()=>assetList.value.find(asset=>asset.id===assetName.value)||assetList.value[0]);
 const assetDocument=computed(()=>assetList.value.flatMap(asset=>asset.states
  .filter(state=>!assetEpisode.value||state.ep===assetEpisode.value)
- .map(state=>({...state,name:asset.name,type:asset.type}))).sort((a,b)=>a.ep-b.ep));
+ .map(state=>({...state,id:asset.id,name:asset.name,type:asset.type}))).sort((a,b)=>a.ep-b.ep||a.order-b.order));
 function viewAsset(name){assetName.value=name;assetView.value='assets';}
 
 const loading=ref(false),error=ref(''),data=ref(null),episode=ref(null),tab=ref('script'),layout=ref('cards'),scene=ref(''),selected=ref(null),mode=ref(props.initialMode||'script'),text=ref(''),files=ref([]),source=ref(''),editor=ref(null),notice=ref(''),promptTab=ref('video');const parameters=ref({model:'Seedance 2.0 Fast',ratio:'16:9 横屏',resolution:'760p',style:''});const manager=ref(true),creating=ref(false),history=ref([]),search=ref(''),creation=ref(''),projectTitle=ref(''),historyLoading=ref(false),historyLoaded=ref(false),projectView=ref('list'),sortBy=ref('updated'),statusFilter=ref('all');const stages=[['script','剧本'],['settings','设定'],['board','分镜'],['prompts','提示词']];
@@ -48,7 +40,11 @@ function writeLocation(replace=false){
  const params=new URLSearchParams();
  if(pageSection.value!=='workbench')params.set('section',pageSection.value);
  if(creating.value)params.set('view','new');
- if(creation.value&&data.value?.exists){params.set('creation',creation.value);if(episode.value){params.set('episode',episode.value.id);params.set('step',tab.value);}}
+ if(pageSection.value==='assetlinks'){
+  if(assetTask.value)params.set('creation',assetTask.value);
+  const previous=new URLSearchParams(location.hash.split('?')[1]||'');
+  if(previous.get('creation')===assetTask.value){for(const key of ['episode','step'])if(previous.has(key))params.set(key,previous.get(key));}
+ }else if(creation.value&&data.value?.exists){params.set('creation',creation.value);if(episode.value){params.set('episode',episode.value.id);params.set('step',tab.value);}}
  params.sort();
  const next='#oneclick'+(params.size?'?'+params.toString():'');
  if(location.hash!==next){window.history[replace===true?'replaceState':'pushState'](null,'',next);restoredHash=next;window.dispatchEvent(new Event('oneclick-route'));}
@@ -60,7 +56,7 @@ async function restoreLocation(){
  const params=new URLSearchParams(targetHash.split('?')[1]||'');
  try{
   pageSection.value=['assetlinks','taskmanage'].includes(params.get('section'))?params.get('section'):'workbench';
-  if(pageSection.value==='assetlinks')return;
+  if(pageSection.value==='assetlinks'){await loadAssets(params.get('creation'));return;}
   if(params.get('view')==='new'){await showManager();newCreation();return;}
   const cid=params.get('creation');
   if(!cid){if(data.value?.exists){manager.value=false;episodeGrid.value=pageSection.value==='taskmanage';return;}await showManager();return;}
@@ -613,5 +609,5 @@ const rows=computed(()=>data.value?.series?.episodes||[]),shots=computed(()=>epi
 async function edit(name=documentName.value){const path=episode.value?.docs?.[name];if(!path){error.value='这一阶段还没有文档';return}if(drafts.has(draftKey(path))){editor.value=drafts.get(draftKey(path));return}await action(async()=>{editor.value=await request('/document?path='+encodeURIComponent(path));editor.value.label=name;editor.value.path=path})}
 async function save(){await action(async()=>{await request('/document',{method:'PUT',body:{path:editor.value.path,content:editor.value.content,expectedVersion:editor.value.version}});drafts.delete(draftKey(editor.value.path));episode.value=await request('/episodes/'+episode.value.id);editor.value=null;data.value=await request();notice.value='';toast('已保存')})}
 async function copy(value){try{await navigator.clipboard.writeText(value);notice.value='已复制'}catch{error.value='复制失败，请手动复制原文'}}function pickStage(key){goStep(key==='prompts'?promptTab.value:key)}function scaleClass(s){return s.close?'close':s.scale==='中景'||s.scale==='中近景'?'middle':'wide'}function shotNumber(s){return shots.value.indexOf(s)+1}watch([pageSection,manager,creating,episodeGrid,creation,()=>episode.value?.id,tab,loading],writeLocation,{flush:'post'});onUnmounted(()=>{window.removeEventListener('hashchange',onLocationChange);window.removeEventListener('popstate',onLocationChange);});onMounted(async()=>{window.addEventListener('hashchange',onLocationChange);window.addEventListener('popstate',onLocationChange);await restoreLocation();try{const r=await fetch('/api/agent/models',{headers:{'X-Project-Id':props.projectId}});const d=await r.json();models.value=d.models||d.data?.models||[];const sr=await fetch('/api/agent/skills',{headers:{'X-Project-Id':props.projectId}});const sd=await sr.json();skillOptions.value=(sd.items||sd.data?.items||[]).filter(s=>s.enabled!==false&&s.runtime_status==='available')}catch{}});
-return {assetView,assetType,assetEpisode,assetQuery,assetEpisodes,assetList,activeAsset,assetDocument,viewAsset,selectPromptVersion,promptSource,promptRows,promptTable,promptStream,writePromptRows,promptDialog,promptRun,openPromptRun,confirmPromptRun,adoptedBoard,readBoard,shotIsEditing,toggleShotEditor,workflowData,boardVersion,boardDraft,editBoardField,adoptBoard,pageSection,taskSummary,taskChapterCount,taskCover,editingTask,taskMenu,detailTask,taskOperation,renameValue,openTaskMenu,taskCommand,uploadCover,submitTask,runTaskOperation,closeCreation,changeCreationMode,uploadCreation,episodeSearch,newEpisodeDialog,newEpisodeTitle,newEpisodeSource,visibleEpisodes,episodeLabel,addEpisode,skillOptions,editingPane,renderContent,episodeGrid,batchTasks,batchDraft,batchIndex,batchItem,showBatchJson,editBatchDraft,batchImageName,batchImageUrl,previewBatchImage,batchImageDialog,batchImage,batchGroups,batchAssetDialog,batchAssetQuery,batchAssetBusy,batchAssetError,batchAssetTarget,visibleBatchAssets,openBatchAssetPicker,selectBatchAsset,removeBatchImage,taskForm,batchTaskDialog,generationWorkflowId,generationWorkflows,generationRuns,pendingGeneration,terminalGeneration,generationLabel,generationMedia,submitBatchGeneration,runGenerationAction,generationProbe,generationProbeDialog,editBatchTask,saveBatchTask,conversion,models,taskId,saveConversion,convertText,swapConversion,syncConversion,prepareJson,validateParameters,backToEpisodes,groupOpen,toggleGroup,activeGroup,progressPercent,currentTitle,cancelEdit,workflow,currentStep,flatSteps,completedSteps,stepIndex,goStep,moveStep,historyLoading,historyLoaded,projectView,sortBy,statusFilter,projectStatus,manager,creating,history,search,creation,projectTitle,filteredHistory,loadHistory,showManager,openCreation,newCreation,dateLabel,loading,error,data,episode,tab,layout,scene,selected,mode,text,files,source,parameters,stages,refresh,begin,openEpisode,upload,rows,shots,filtered,total,avg,closeShare,scenes,prompts,promptTab,shotPrompt,documentName,edit,save,copy,pickStage,scaleClass,shotNumber,editor,notice};}};
+return {assetTask,assetBusy,assetError,assetCoverage,loadAssets,assetView,assetType,assetEpisode,assetQuery,assetEpisodes,assetList,activeAsset,assetDocument,viewAsset,selectPromptVersion,promptSource,promptRows,promptTable,promptStream,writePromptRows,promptDialog,promptRun,openPromptRun,confirmPromptRun,adoptedBoard,readBoard,shotIsEditing,toggleShotEditor,workflowData,boardVersion,boardDraft,editBoardField,adoptBoard,pageSection,taskSummary,taskChapterCount,taskCover,editingTask,taskMenu,detailTask,taskOperation,renameValue,openTaskMenu,taskCommand,uploadCover,submitTask,runTaskOperation,closeCreation,changeCreationMode,uploadCreation,episodeSearch,newEpisodeDialog,newEpisodeTitle,newEpisodeSource,visibleEpisodes,episodeLabel,addEpisode,skillOptions,editingPane,renderContent,episodeGrid,batchTasks,batchDraft,batchIndex,batchItem,showBatchJson,editBatchDraft,batchImageName,batchImageUrl,previewBatchImage,batchImageDialog,batchImage,batchGroups,batchAssetDialog,batchAssetQuery,batchAssetBusy,batchAssetError,batchAssetTarget,visibleBatchAssets,openBatchAssetPicker,selectBatchAsset,removeBatchImage,taskForm,batchTaskDialog,generationWorkflowId,generationWorkflows,generationRuns,pendingGeneration,terminalGeneration,generationLabel,generationMedia,submitBatchGeneration,runGenerationAction,generationProbe,generationProbeDialog,editBatchTask,saveBatchTask,conversion,models,taskId,saveConversion,convertText,swapConversion,syncConversion,prepareJson,validateParameters,backToEpisodes,groupOpen,toggleGroup,activeGroup,progressPercent,currentTitle,cancelEdit,workflow,currentStep,flatSteps,completedSteps,stepIndex,goStep,moveStep,historyLoading,historyLoaded,projectView,sortBy,statusFilter,projectStatus,manager,creating,history,search,creation,projectTitle,filteredHistory,loadHistory,showManager,openCreation,newCreation,dateLabel,loading,error,data,episode,tab,layout,scene,selected,mode,text,files,source,parameters,stages,refresh,begin,openEpisode,upload,rows,shots,filtered,total,avg,closeShare,scenes,prompts,promptTab,shotPrompt,documentName,edit,save,copy,pickStage,scaleClass,shotNumber,editor,notice};}};
 window.ONECLICK_VUE={async mount(host,options){this.unmount();host.textContent='正在打开制作工作区…';try{templatePromise=templatePromise||fetch('/oneclick-vue.html').then(r=>{if(!r.ok)throw Error('组件模板加载失败');return r.text()});const template=await templatePromise;if(!host.isConnected)return;mounted=createApp({...Component,template},options);mounted.mount(host)}catch(e){host.textContent=e.message}},unmount(){if(mounted){mounted.unmount();mounted=null}}};})();

@@ -249,6 +249,13 @@ def router_for(project_dependency):
                 items.append({'id':cid,'title':item['title'],'summary':item['summary'],'cover':item['cover'],'chapterCount':item['chapter_count'],'mode':item['mode'],'parameters':json.loads(item['parameters']),'episodeCount':count,'scriptCount':counts.get('剧本.md',0),'boardCount':counts.get('分镜.md',0),'promptCount':counts.get('视频提示词.md',0),'updatedAt':item['updated_at']})
             return {'items':items}
 
+    @router.get('/projects/{cid}/asset-links')
+    def project_asset_links(cid: str, project=Depends(project_dependency)):
+        from app.oneclick_asset_links import asset_links
+        with database(project) as db:
+            task(db, cid)
+            return asset_links(db, cid, project_files.project_root(project).resolve(), DOCS)
+
     @router.post('/projects')
     def new_task(body:Begin,project=Depends(project_dependency)):
         with database(project) as db:return create(db,body)
