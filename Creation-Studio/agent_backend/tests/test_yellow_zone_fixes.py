@@ -83,3 +83,57 @@ def test_tool_gateway_keeps_write_tools_strictly_serialized(ctx):
     results = asyncio.run(run())
     assert len(results) == 2
     assert peak == 1, f'写盘工具必须严格串行，不能重叠执行（peak={peak}）'
+
+
+def test_upstream_400_overflow_auto_compacts_and_retries_once(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+    from langchain_core.messages import AIMessage
+    from app import main
+
+    monkeypatch.setattr(store, 'DB', tmp_path / 'overflow.db')
+    main.locks.clear()
+    main.LIVE_RUNS.clear()
+    main.RUN_EVENTS.clear()
+    main.RUN_ENDED.clear()
+    monkeypatch.setattr(main, 'supports_tools', lambda provider, cfg: True)
+
+    class FakeModel:
+        async def ainvoke(self, request):
+            return AIMessage(content='压缩摘要：保留了前两轮目标与设定。',
+                             usage_metadata={'input_tokens': 20, 'output_tokens': 12, 'total_tokens': 32})
+
+    class BadRequestError(Exception):
+        status_code = 400
+
+    seen_histories = []
+
+    class OverflowOnceGraph:
+        async def astream(self, payload, **kwargs):
+            seen_histories.append(list(payload['messages']))
+            if len(seen_histories) == 1:
+                raise BadRequestError('maximum context length exceeded: too many tokens')
+            yield SimpleNamespace(content='压缩后已顺利完成回复。'), {}
+
+    monkeypatch.setattr(main, 'resolve_model', lambda sel=None, eff=None: ('deepseek', {'model': 'deepseek-chat'}))
+    monkeypatch.setattr(main, 'create_chat_model', lambda *a, **kw: FakeModel())
+    monkeypatch.setattr(main, 'create_agent', lambda **kw: OverflowOnceGraph())
+
+    client = TestClient(main.app)
+    headers = {'X-Project-Id': 'overflow-test'}
+    prior = [
+        {'id': 'u1', 'role': 'user', 'text': '历史消息一：' + ('很长的设定内容' * 200)},
+        {'id': 'a1', 'role': 'assistant', 'text': '历史回复一：' + ('很长的分析内容' * 200)},
+    ]
+    client.put('/agent/sessions/s1', headers=headers,
+               json={'id': 's1', 'title': 'overflow', 'updated': 1, 'messages': prior})
+    res = client.post('/agent/chat', headers=headers, json={'session_id': 's1', 'text': '请继续下一集'})
+    assert res.status_code == 200
+    assert '压缩后已顺利完成回复。' in res.text
+    assert len(seen_histories) == 2
+    assert len(seen_histories[0]) == 3
+    assert len(seen_histories[1]) == 2
+    assert '历史压缩摘要' in seen_histories[1][0]['content']
+    run = client.get('/agent/runs/' + res.headers['x-agent-run-id'], headers=headers).json()
+    assert run['status'] == 'succeeded'
+    assert run['execution']['context']['overflow_auto_compacted'] is True
+

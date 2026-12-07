@@ -69,6 +69,13 @@ def prune_runs(keep_seconds=900):
 
 # 明确要图片的说法（配合“渠道不支持工具”时直接出图，不让模型假装调用工具）
 _IMAGE_INTENT=re.compile(r'(生成|画|绘制|出图|做|设计|来一张|来一张图|给我)[^。；\n]{0,12}?(图片|插画|壁纸|海报|封面|头像|照片|配图|插图|主视觉|图)(?!像头)', re.I)
+_OVERFLOW_RE=re.compile(r'context|token|too long|maximum|max_tokens|length', re.I)
+
+def _is_context_overflow(exc):
+    status=getattr(exc,'status_code',None)
+    if status!=400 and 'BadRequest' not in type(exc).__name__:
+        return False
+    return bool(_OVERFLOW_RE.search(str(exc or '')))
 
 # 实时状态文案用到的参数键（挑最像「这一步在干什么」的那个值）
 _TOOL_ARG_KEYS=('command','path','file_path','target','source','name','file','prompt','query','topic','pattern','step_id')
@@ -521,67 +528,91 @@ async def _chat(req,project,authorization,picks=None):
                 answer=text
                 first=False
                 yield event({'type':'delta','text':text})
-            source=_empty_stream() if direct_done else graph.astream({'messages':history},stream_mode=['messages','updates'],config={'recursion_limit':ask_rounds(req)})
-            async for mode,payload in source:
-                if not isinstance(mode,str):
-                    # Compatibility with test streams that emit message chunks only.
-                    mode,payload='messages',(mode,payload)
-                if mode=='messages':
-                    chunk,metadata=payload
-                    usage=getattr(chunk,'usage_metadata',None)
-                    if usage and not ctx:receipt['usage']={k:usage[k] for k in ('input_tokens','output_tokens','total_tokens') if k in usage}
-                    if getattr(chunk,'type','ai')=='tool':continue
-                    cycle_trace.chunk(chunk)
-                    text=content_text(chunk)
-                    if text and first:
-                        first=False;receipt['first_token_ms']=tick()-receipt['started_at'];text_first_at=time.monotonic()
-                    plan_steps=(receipt.get('plan') or {}).get('steps',[])
-                    can_stream=not receipt['plan_required'] or bool(plan_steps) and all(s['status'] in ('completed','blocked') for s in plan_steps)
-                    legacy_chunk=not hasattr(chunk,'type')
-                    if text and (can_stream or legacy_chunk) and not getattr(chunk,'tool_call_chunks',None):
-                        answer+=text
-                        text_last_at=time.monotonic()
-                        # 模型把工具调用写成正文时，先别往屏幕上吐原始标记，收尾时统一救回成面板。
-                        visible=choice_rescue.public_text(answer)
-                        if visible == answer: yield event({'type':'delta','text':text})
-                        else: yield event({'type':'replace','text':visible})
-                    # 补充说明「已收到」这类旁路事件不用等模型下一个 updates 才吐出来
-                    while pending:yield event(pending.popleft())
-                elif mode=='updates':
-                    if text_first_at and text_last_at and text_last_at>text_first_at:
-                        decode_total+=(text_last_at-text_first_at)*1000
-                    text_first_at=None;text_last_at=None
-                    for node,state in payload.items():
-                        if not isinstance(state,dict):continue
-                        messages=state.get('messages',[])
-                        if not isinstance(messages,list):messages=[messages]
-                        for msg in messages:
-                            role=getattr(msg,'type','')
-                            if role=='ai':
-                                calls=getattr(msg,'tool_calls',[]) or []
-                                public=content_text(msg)
-                                trajectory('assistant',public,kind='tool_selection' if calls else 'final',tool_calls=[{'id':c.get('id'),'name':c.get('name'),'arguments':c.get('args',{})} for c in calls])
-                                if calls:
-                                    if answer:answer='';yield event({'type':'replace','text':''})
-                                    for call in calls:
-                                        # 实时状态：前端据此显示「准备运行命令 · npm test」这类文案
-                                        pending.append({'type':'tool_call','tool':call.get('name'),'tool_call_id':call.get('id'),'arguments':call.get('args') or {},
-                                                        'detail':tool_detail(call.get('args') or {}),'time':tick()})
-                                        if call.get('name')=='record_step_result':
-                                            step=next((s for s in (receipt.get('plan') or {}).get('steps',[]) if s['id']==call.get('args',{}).get('step_id')),None)
-                                            if step and step['status']=='pending':step['status']='running';pending.append({'type':'process','plan':receipt['plan']})
-                                else:
-                                    final_observed=True
-                                    if public!=answer:answer=public;yield event({'type':'replace','text':choice_rescue.public_text(public)})
-                            elif role=='tool':
-                                receipt['tool_count']+=1
-                                tool_name=getattr(msg,'name',None)
-                                tool_status=getattr(msg,'status','success')
-                                tool_body=content_text(msg)
-                                receipt.setdefault('tools',[]).append({'name':tool_name,'status':tool_status,'output':tool_body[:300]})
-                                trajectory('tool',tool_body,kind='tool_result',tool_name=tool_name,tool_call_id=getattr(msg,'tool_call_id',None),status=tool_status)
-                                pending.append({'type':'tool_result','tool':tool_name,'tool_call_id':getattr(msg,'tool_call_id',None),'ok':tool_status!='error',
-                                                'detail':tool_result_detail(tool_body),'output':tool_body[:1200],'time':tick()})
+            active_history=history
+            overflow_retried=False
+            while True:
+                source=_empty_stream() if direct_done else graph.astream({'messages':active_history},stream_mode=['messages','updates'],config={'recursion_limit':ask_rounds(req)})
+                try:
+                    async for mode,payload in source:
+                        if not isinstance(mode,str):
+                            # Compatibility with test streams that emit message chunks only.
+                            mode,payload='messages',(mode,payload)
+                        if mode=='messages':
+                            chunk,metadata=payload
+                            usage=getattr(chunk,'usage_metadata',None)
+                            if usage and not ctx:receipt['usage']={k:usage[k] for k in ('input_tokens','output_tokens','total_tokens') if k in usage}
+                            if getattr(chunk,'type','ai')=='tool':continue
+                            cycle_trace.chunk(chunk)
+                            text=content_text(chunk)
+                            if text and first:
+                                first=False;receipt['first_token_ms']=tick()-receipt['started_at'];text_first_at=time.monotonic()
+                            plan_steps=(receipt.get('plan') or {}).get('steps',[])
+                            can_stream=not receipt['plan_required'] or bool(plan_steps) and all(s['status'] in ('completed','blocked') for s in plan_steps)
+                            legacy_chunk=not hasattr(chunk,'type')
+                            if text and (can_stream or legacy_chunk) and not getattr(chunk,'tool_call_chunks',None):
+                                answer+=text
+                                text_last_at=time.monotonic()
+                                # 模型把工具调用写成正文时，先别往屏幕上吐原始标记，收尾时统一救回成面板。
+                                visible=choice_rescue.public_text(answer)
+                                if visible == answer: yield event({'type':'delta','text':text})
+                                else: yield event({'type':'replace','text':visible})
+                            # 补充说明「已收到」这类旁路事件不用等模型下一个 updates 才吐出来
+                            while pending:yield event(pending.popleft())
+                        elif mode=='updates':
+                            if text_first_at and text_last_at and text_last_at>text_first_at:
+                                decode_total+=(text_last_at-text_first_at)*1000
+                            text_first_at=None;text_last_at=None
+                            for node,state in payload.items():
+                                if not isinstance(state,dict):continue
+                                messages=state.get('messages',[])
+                                if not isinstance(messages,list):messages=[messages]
+                                for msg in messages:
+                                    role=getattr(msg,'type','')
+                                    if role=='ai':
+                                        calls=getattr(msg,'tool_calls',[]) or []
+                                        public=content_text(msg)
+                                        trajectory('assistant',public,kind='tool_selection' if calls else 'final',tool_calls=[{'id':c.get('id'),'name':c.get('name'),'arguments':c.get('args',{})} for c in calls])
+                                        if calls:
+                                            if answer:answer='';yield event({'type':'replace','text':''})
+                                            for call in calls:
+                                                # 实时状态：前端据此显示「准备运行命令 · npm test」这类文案
+                                                pending.append({'type':'tool_call','tool':call.get('name'),'tool_call_id':call.get('id'),'arguments':call.get('args') or {},
+                                                                'detail':tool_detail(call.get('args') or {}),'time':tick()})
+                                                if call.get('name')=='record_step_result':
+                                                    step=next((s for s in (receipt.get('plan') or {}).get('steps',[]) if s['id']==call.get('args',{}).get('step_id')),None)
+                                                    if step and step['status']=='pending':step['status']='running';pending.append({'type':'process','plan':receipt['plan']})
+                                        else:
+                                            final_observed=True
+                                            if public!=answer:answer=public;yield event({'type':'replace','text':choice_rescue.public_text(public)})
+                                    elif role=='tool':
+                                        receipt['tool_count']+=1
+                                        tool_name=getattr(msg,'name',None)
+                                        tool_status=getattr(msg,'status','success')
+                                        tool_body=content_text(msg)
+                                        receipt.setdefault('tools',[]).append({'name':tool_name,'status':tool_status,'output':tool_body[:300]})
+                                        trajectory('tool',tool_body,kind='tool_result',tool_name=tool_name,tool_call_id=getattr(msg,'tool_call_id',None),status=tool_status)
+                                        pending.append({'type':'tool_result','tool':tool_name,'tool_call_id':getattr(msg,'tool_call_id',None),'ok':tool_status!='error',
+                                                        'detail':tool_result_detail(tool_body),'output':tool_body[:1200],'time':tick()})
+                            while pending:yield event(pending.popleft())
+                    break
+                except Exception as exc:
+                    # 上游真报 400 上下文超限时，自动压缩更早历史并重试 1 次（平时零额外开销）。
+                    can_retry=(not direct_done and not overflow_retried and not answer and len(active_history)>1
+                               and _is_context_overflow(exc)
+                               and os.getenv('WMD_OVERFLOW_AUTO_COMPACT','1').lower() not in ('0','false'))
+                    if not can_retry:
+                        raise
+                    prior_items=harness_context.messages(c)[:-1]
+                    if not prior_items:
+                        raise
+                    overflow_retried=True
+                    try:
+                        saved=await harness_context.compact(project,req.session_id,prior_items,model,ctx,req.model_id,req.reasoning_effort)
+                    except Exception:
+                        raise exc
+                    active_history=harness_context.assemble(prior_items,saved)+[{'role':'user','content':req.text}]
+                    receipt['context']={**(receipt.get('context') or {}),'overflow_auto_compacted':True,'compacted_messages':len(saved.get('message_ids') or [])}
+                    trajectory('assistant','上游返回上下文超限，已自动压缩历史并重试本轮。',kind='compaction',tool_calls=[])
                     while pending:yield event(pending.popleft())
             # 有些模型会把 ask_choice 写成正文标记：剥掉标记并补发一次真正的面板事件。
             rescued_text,rescued_choice=choice_rescue.rescue(answer,already_asked=bool(receipt.get('choices')))
