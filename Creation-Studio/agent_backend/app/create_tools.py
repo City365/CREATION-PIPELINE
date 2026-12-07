@@ -3,13 +3,14 @@
 这些工具让智能体真的能"做片"：出参考图、提交视频任务、等成片、抽帧检查。
 创作台服务地址默认 http://127.0.0.1:17821，可用 WMD_BASE_URL 覆盖。
 """
+
 import json
 import os
 import time
 import urllib.error
-from urllib.parse import quote
 import urllib.request
 from pathlib import Path
+from urllib.parse import quote
 
 from langchain_core.tools import tool
 
@@ -78,10 +79,11 @@ def build_creation_tools(publish=None, project=None, session_id=None):
         if project and session_id and path and Path(path).is_file():
             try:
                 from app.project_files import register_existing
-                registered = register_existing(project,session_id,path,origin='generated')
-                registration = {'file_id':registered['id']}
+
+                registered = register_existing(project, session_id, path, origin='generated')
+                registration = {'file_id': registered['id']}
             except Exception as exc:
-                registration = {'registration_error':str(exc)}
+                registration = {'registration_error': str(exc)}
         return {
             **registration,
             'name': str(item.get('name') or os.path.basename(path)),
@@ -99,14 +101,16 @@ def build_creation_tools(publish=None, project=None, session_id=None):
             state = _video_state()
             videos = []
             for wf in state.get('workflows', []):
-                videos.append({
-                    'workflow_id': wf.get('id'),
-                    'label': wf.get('display') or wf.get('label'),
-                    'provider': wf.get('provider'),
-                    'duration_default': wf.get('durationDefault'),
-                    'ratios': wf.get('ratios') or [],
-                    'images': wf.get('images'),
-                })
+                videos.append(
+                    {
+                        'workflow_id': wf.get('id'),
+                        'label': wf.get('display') or wf.get('label'),
+                        'provider': wf.get('provider'),
+                        'duration_default': wf.get('durationDefault'),
+                        'ratios': wf.get('ratios') or [],
+                        'images': wf.get('images'),
+                    }
+                )
             images = [
                 {'channel_id': c.get('id'), 'name': c.get('name'), 'model': c.get('model'), 'type': c.get('type')}
                 for c in (state.get('channels') or {}).get('image', [])
@@ -123,7 +127,9 @@ def build_creation_tools(publish=None, project=None, session_id=None):
             return {'ok': False, 'error': str(err)}
 
     @tool
-    def generate_image(prompt: str, count: int = 1, size: str = '', refs: list[str] = [], target_path: str = '') -> dict:
+    def generate_image(
+        prompt: str, count: int = 1, size: str = '', refs: list[str] = [], target_path: str = ''
+    ) -> dict:
         """调用本机图像生成模型出图（会真实计费）。prompt 必填；count 1-4；size 可留空；refs 是可选的本地参考图绝对路径。返回图片路径，可用于后续视频的首帧。
 
         target_path：只有在「这张图要当项目资产」时才填，写**项目内的相对路径**（相对项目根目录，不带盘符、不以 / 开头、不用 ..），
@@ -131,6 +137,11 @@ def build_creation_tools(publish=None, project=None, session_id=None):
         聊天里随手生成的图不要填，系统会放到项目的 media/images/<日期>/。
         """
         try:
+            from app import validators
+
+            media_err = validators.validate_local_media_paths(refs, 'refs')
+            if media_err:
+                return {'ok': False, 'error': media_err}
             body = {
                 'prompt': prompt,
                 'count': max(1, min(4, int(count or 1))),
@@ -143,32 +154,51 @@ def build_creation_tools(publish=None, project=None, session_id=None):
             if target:
                 body['targetPath'] = target
             data = _http('POST', '/api/images/generate', body, timeout=300)
-            imgs = [{'path': i.get('path'), 'rel': i.get('rel') or '', 'name': i.get('name'), 'url': i.get('url')} for i in data.get('items', [])]
+            imgs = [
+                {'path': i.get('path'), 'rel': i.get('rel') or '', 'name': i.get('name'), 'url': i.get('url')}
+                for i in data.get('items', [])
+            ]
             emit_media([media_item(i, 'image') for i in data.get('items', [])])
             return {'ok': True, 'id': data.get('id'), 'images': imgs}
         except Exception as err:
             return {'ok': False, 'error': str(err)}
 
     @tool
-    def submit_video_job(prompt: str, workflow_id: str = '', duration: int = 10, aspect_ratio: str = '16:9', image_paths: list[str] = []) -> dict:
+    def submit_video_job(
+        prompt: str, workflow_id: str = '', duration: int = 10, aspect_ratio: str = '16:9', image_paths: list[str] = []
+    ) -> dict:
         """把生成好的提示词提交到视频工作台（异步任务）。workflow_id 来自 list_creation_models，留空用默认模型；image_paths 是本地参考图路径。返回 job_id，之后用 wait_video_job 等成片。"""
         try:
+            from app import validators
+
+            media_err = validators.validate_local_media_paths(image_paths, 'image_paths')
+            if media_err:
+                return {'ok': False, 'error': media_err}
             state = _video_state()
             wf_id = workflow_id or state.get('defaultWorkflowId')
             if not wf_id:
                 return {'ok': False, 'error': '没有可用的视频模型'}
             images = [{'path': p, 'name': os.path.basename(p)} for p in (image_paths or [])]
-            data = _http('POST', '/api/jobs', {
-                'workflowId': wf_id,
-                'prompt': prompt,
-                'duration': max(1, min(15, int(duration or 10))),
-                'aspectRatio': aspect_ratio or '16:9',
-                'count': 1,
-                'images': images,
-            }, timeout=60)
+            data = _http(
+                'POST',
+                '/api/jobs',
+                {
+                    'workflowId': wf_id,
+                    'prompt': prompt,
+                    'duration': max(1, min(15, int(duration or 10))),
+                    'aspectRatio': aspect_ratio or '16:9',
+                    'count': 1,
+                    'images': images,
+                },
+                timeout=60,
+            )
             job_id = data['jobs'][0]['id']
-            return {'ok': True, 'job_id': job_id, 'workflow_id': wf_id,
-                    'note': '视频生成一般需要几分钟；用 wait_video_job 等结果，别重复提交。'}
+            return {
+                'ok': True,
+                'job_id': job_id,
+                'workflow_id': wf_id,
+                'note': '视频生成一般需要几分钟；用 wait_video_job 等结果，别重复提交。',
+            }
         except Exception as err:
             return {'ok': False, 'error': str(err)}
 
@@ -180,9 +210,15 @@ def build_creation_tools(publish=None, project=None, session_id=None):
             job = next((j for j in data.get('jobs', []) if j.get('id') == job_id), None)
             if not job:
                 return {'ok': False, 'error': '任务不存在'}
-            return {'ok': True, 'job_id': job_id, 'status': job.get('status'), 'stage': job.get('stage'),
-                    'progress': job.get('progress'), 'error': job.get('error'),
-                    'outputs': [{'path': o.get('path'), 'name': o.get('name')} for o in job.get('outputs', [])]}
+            return {
+                'ok': True,
+                'job_id': job_id,
+                'status': job.get('status'),
+                'stage': job.get('stage'),
+                'progress': job.get('progress'),
+                'error': job.get('error'),
+                'outputs': [{'path': o.get('path'), 'name': o.get('name')} for o in job.get('outputs', [])],
+            }
         except Exception as err:
             return {'ok': False, 'error': str(err)}
 
@@ -195,7 +231,16 @@ def build_creation_tools(publish=None, project=None, session_id=None):
             last = check_video_job.invoke({'job_id': job_id})
             if last.get('status') in ('success', 'failed', 'canceled'):
                 if last.get('status') == 'success':
-                    emit_media([media_item({'name': o.get('name'), 'path': o.get('path')}, 'video') for o in last.get('outputs', []) if o.get('path')])
+                    outputs = [o for o in (last.get('outputs') or []) if o.get('path')]
+                    emit_media([media_item({'name': o.get('name'), 'path': o.get('path')}, 'video') for o in outputs])
+                    if outputs:
+                        from app import validators
+
+                        probe_info, probe_warnings = validators.probe_video_summary(outputs[0]['path'], _http)
+                        if probe_info:
+                            last['probe'] = probe_info
+                        if probe_warnings:
+                            last['warnings'] = probe_warnings
                 return last
             time.sleep(5)
         return {'ok': False, 'error': '等待超时，任务可能还在生成', 'last': last}
@@ -212,8 +257,15 @@ def build_creation_tools(publish=None, project=None, session_id=None):
     def extract_frames(path: str, count: int = 6) -> dict:
         """从视频里抽帧（默认 6 张，最多 12），返回每张图的路径和时间点，用来检查画面、找首尾帧或做参考图。"""
         try:
-            data = _http('POST', '/api/tools/frames', {'path': path, 'count': max(1, min(12, int(count or 6)))}, timeout=240)
-            emit_media([media_item({'name': f.get('name'), 'path': f.get('path'), 'url': f.get('url')}, 'image') for f in data.get('frames', [])])
+            data = _http(
+                'POST', '/api/tools/frames', {'path': path, 'count': max(1, min(12, int(count or 6)))}, timeout=240
+            )
+            emit_media(
+                [
+                    media_item({'name': f.get('name'), 'path': f.get('path'), 'url': f.get('url')}, 'image')
+                    for f in data.get('frames', [])
+                ]
+            )
             return {'ok': True, **data}
         except Exception as err:
             return {'ok': False, 'error': str(err)}
@@ -227,7 +279,8 @@ def build_creation_tools(publish=None, project=None, session_id=None):
         try:
             target = str(path or '')
             if not target and file_id:
-                from app.workspace import file_record, file_path
+                from app.workspace import file_path, file_record
+
                 record = file_record(project, file_id, session_id)
                 target = str(file_path(record))
             if not target:
@@ -237,4 +290,13 @@ def build_creation_tools(publish=None, project=None, session_id=None):
         except Exception as err:
             return {'ok': False, 'error': str(err)}
 
-    return [list_creation_models, generate_image, submit_video_job, check_video_job, wait_video_job, probe_video, extract_frames, describe_image]
+    return [
+        list_creation_models,
+        generate_image,
+        submit_video_job,
+        check_video_job,
+        wait_video_job,
+        probe_video,
+        extract_frames,
+        describe_image,
+    ]

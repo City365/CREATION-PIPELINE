@@ -3995,6 +3995,22 @@ function askApplyEvent(msg, data, chatId) {
     msg.live = { tool: data.tool || '', detail: data.detail || '', phase: data.ok === false ? 'failed' : 'done', time: Number(data.time) || Date.now() };
     askSyncGenerationBar(chatId);
   }
+  if (data.type === 'subagent_progress') {
+    const total = Number(data.total) || 0;
+    const done = Number(data.done) || 0;
+    const failed = Number(data.failed) || 0;
+    const label = data.current || data.label || '';
+    const bits = [];
+    if (total > 1) bits.push('已完成 ' + done + '/' + total + (failed ? '（失败 ' + failed + '）' : ''));
+    if (label) bits.push(label);
+    msg.live = {
+      tool: total > 1 ? 'run_parallel_subagents' : 'spawn_subagent',
+      detail: bits.join(' · '),
+      phase: done >= total && total > 0 ? (failed >= total ? 'failed' : 'done') : 'running',
+      time: Number(data.time) || Date.now(),
+    };
+    askSyncGenerationBar(chatId);
+  }
   if (data.type === 'media' && Array.isArray(data.files)) {
     msg.media = msg.media || [];
     for (const file of data.files) {

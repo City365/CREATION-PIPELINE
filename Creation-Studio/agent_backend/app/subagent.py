@@ -11,8 +11,8 @@ DSH 的 `dsh-subagent` 让子任务成为独立 run，父 run 只留引用。
 父 run 不因为子 run 变大而变大：子 run 的 26 个字段、几百条事件全在自己的
 run_id 下，需要细节就查 `/agent/executions/{sub_run_id}`。
 """
+
 import asyncio
-import json
 import os
 import time
 import uuid
@@ -173,18 +173,105 @@ def _usage_of(result):
     return total if found else None
 
 
-async def execute(*, project, parent_run_id, task, model, tools, system_prompt,
-                  label='', depth=0, timeout=DEFAULT_TIMEOUT, create_agent=None):
+_FORBIDDEN_SUBAGENT_TOOLS = frozenset({'spawn_subagent', 'run_parallel_subagents', 'ask_choice'})
+_MUTATING_PLAN_TOOLS = frozenset(
+    {'create_task_plan', 'record_step_result', 'set_goal', 'add_goal_progress', 'complete_goal'}
+)
+_WRITE_NAME_PREFIXES = (
+    'write_',
+    'edit_',
+    'delete_',
+    'move_',
+    'copy_',
+    'make_',
+    'run_',
+    'create_',
+    'publish_',
+    'submit_',
+    'generate_',
+    'extract_',
+    'bind_',
+    'update_',
+    'assign_',
+    'call_mcp_',
+)
+
+
+def _filter_tools(tools, *, read_only=False):
+    out = []
+    for item in tools or []:
+        name = str(getattr(item, 'name', '') or '')
+        if not name or name in _FORBIDDEN_SUBAGENT_TOOLS:
+            continue
+        if read_only:
+            if name in _MUTATING_PLAN_TOOLS:
+                continue
+            if registry.is_capable(name):
+                if registry.risk_of(name) != 'read_or_plan':
+                    continue
+            elif name.startswith(_WRITE_NAME_PREFIXES):
+                continue
+        out.append(item)
+    return out
+
+
+def _missing_sections(text, expect_sections):
+    required = []
+    for raw in expect_sections or []:
+        sec = str(raw or '').strip()
+        if sec and sec not in required:
+            required.append(sec)
+    if not required:
+        return []
+    body = str(text or '').lower()
+    return [sec for sec in required if sec.lower() not in body]
+
+
+def _emit_progress(parent_ctx, publish, payload):
+    if parent_ctx is not None and hasattr(parent_ctx, 'emit'):
+        try:
+            parent_ctx.emit(payload)
+            return
+        except Exception:
+            pass
+    if callable(publish):
+        try:
+            publish(payload)
+        except Exception:
+            pass
+
+
+async def execute(
+    *,
+    project,
+    parent_run_id,
+    task,
+    model,
+    tools,
+    system_prompt,
+    label='',
+    depth=0,
+    timeout=DEFAULT_TIMEOUT,
+    create_agent=None,
+    read_only=False,
+    expect_sections=None,
+):
     """跑一个子 run。返回给父 agent 看的结果，附 run_id 供追溯。"""
     from app import mcp  # noqa: F401  确保异常类型可读
 
-    run_id, receipt = open_run(project, parent_run_id, task, label=label, depth=depth,
-                               model=getattr(model, 'model_name', '') or getattr(model, 'model', ''))
-    sub_prompt = _prompt(system_prompt, task, depth)
-    # 不管调用方传了什么，子 run 里一律拿掉递归派发与面向用户的交互面板工具：
-    # 子智能体在后台执行，不能再派子智能体，也不应向用户弹选择面板。
-    usable = [item for item in tools
-              if getattr(item, 'name', '') not in ('spawn_subagent', 'run_parallel_subagents', 'ask_choice')]
+    run_id, receipt = open_run(
+        project,
+        parent_run_id,
+        task,
+        label=label,
+        depth=depth,
+        model=getattr(model, 'model_name', '') or getattr(model, 'model', ''),
+    )
+    receipt['read_only'] = bool(read_only)
+    sub_prompt = _prompt(system_prompt, task, depth, read_only=read_only)
+    # 不管调用方传了什么，子 run 里一律拿掉递归派发与面向用户的交互面板工具；
+    # read_only=True 时进一步移除所有写工具与计划变更工具，避免并行写冲突与 catalog 409。
+    usable = _filter_tools(tools, read_only=read_only)
     parent_ctx = runtime.current.get()
     sub_ctx = SubRuntime(project, run_id, receipt, parent_ctx=parent_ctx, timeout=timeout)
     if usable and all(registry.is_capable(getattr(item, 'name', '')) for item in usable):
@@ -195,10 +282,12 @@ async def execute(*, project, parent_run_id, task, model, tools, system_prompt,
     try:
         sub_ctx.check()
         graph = create_agent(model=model, tools=usable, middleware=middlewares, system_prompt=sub_prompt)
-        result = await sub_ctx.guarded(asyncio.wait_for(
-            graph.ainvoke({'messages': [{'role': 'user', 'content': task}]}),
-            timeout=timeout,
-        ))
+        result = await sub_ctx.guarded(
+            asyncio.wait_for(
+                graph.ainvoke({'messages': [{'role': 'user', 'content': task}]}),
+                timeout=timeout,
+            )
+        )
     except asyncio.TimeoutError:
         finish_run(project, receipt, status='failed', text='', error='子任务超时（' + str(timeout) + ' 秒）')
         return {'ok': False, 'run_id': run_id, 'error': '子任务超时（' + str(timeout) + ' 秒）'}
@@ -214,12 +303,30 @@ async def execute(*, project, parent_run_id, task, model, tools, system_prompt,
         return {'ok': False, 'run_id': run_id, 'error': str(exc)}
     text = _text_of(result)
     usage = _usage_of(result)
-    finish_run(project, receipt, status='completed' if text else 'failed', text=text,
-               usage=usage, error='' if text else '子任务没有产出文本')
-    return {'ok': bool(text), 'run_id': run_id, 'label': label or task[:40],
-            'summary': text[:SUMMARY_CHARS], 'usage': usage,
-            'duration_ms': receipt['duration_ms'],
-            'note': '子任务的完整轨迹在 /agent/executions/' + run_id + '，这里只给结论。'}
+    missing = _missing_sections(text, expect_sections)
+    if missing:
+        receipt['missing_sections'] = missing
+    finish_run(
+        project,
+        receipt,
+        status='completed' if text else 'failed',
+        text=text,
+        usage=usage,
+        error='' if text else '子任务没有产出文本',
+    )
+    outcome = {
+        'ok': bool(text),
+        'run_id': run_id,
+        'label': label or task[:40],
+        'summary': text[:SUMMARY_CHARS],
+        'usage': usage,
+        'duration_ms': receipt['duration_ms'],
+        'read_only': bool(read_only),
+        'note': '子任务的完整轨迹在 /agent/executions/' + run_id + '，这里只给结论。',
+    }
+    if missing:
+        outcome['missing_sections'] = missing
+    return outcome
 
 
 def _strip_ui_policies(base):
@@ -229,6 +336,7 @@ def _strip_ui_policies(base):
         return ''
     try:
         from app.app_packs import creation_studio as cs
+
         for block in (getattr(cs, 'GENUI', ''), getattr(cs, 'ASK_CHOICE', '')):
             if block and block in text:
                 text = text.replace(block, '')
@@ -237,21 +345,36 @@ def _strip_ui_policies(base):
     return text
 
 
-def _prompt(base, task, depth):
+def _prompt(base, task, depth, read_only=False):
     cleaned = _strip_ui_policies(base)
-    extra = ('\n【子任务】你是一个独立子智能体，只负责下面这一件事，完成后直接给出可用的纯文本结果，不要向用户提问，不要输出交互组件标签。'
-             '\n不要重新规划父任务，也不要处理这件事之外的内容。')
+    extra = (
+        '\n【子任务】你是一个独立子智能体，只负责下面这一件事，完成后直接给出可用的纯文本结果，不要向用户提问，不要输出交互组件标签。'
+        '\n不要重新规划父任务，也不要处理这件事之外的内容。'
+    )
+    if read_only:
+        extra += '\n当前为只读并发模式：禁止改写磁盘或媒体资产，请直接返回完整、可直接落盘的草稿或审核结论，由父智能体统一写入。'
     if depth + 1 >= MAX_DEPTH:
         extra += '\n你不能再派出子智能体，需要拆分的部分自己顺序完成。'
     return cleaned + extra
 
 
-def build_tools(*, project, parent_run_id, model, tools, system_prompt, depth=0,
-                create_agent, timeout=DEFAULT_TIMEOUT, model_factory=None):
+def build_tools(
+    *,
+    project,
+    parent_run_id,
+    model,
+    tools,
+    system_prompt,
+    depth=0,
+    create_agent,
+    timeout=DEFAULT_TIMEOUT,
+    model_factory=None,
+    publish=None,
+):
     """生成 spawn_subagent / run_parallel_subagents；到深度上限时返回空列表。"""
     if depth >= MAX_DEPTH:
         return []
-    usable = [item for item in tools if item.name not in ('spawn_subagent', 'run_parallel_subagents', 'ask_choice')]
+    usable = _filter_tools(tools, read_only=False)
 
     def fresh_model():
         # 并行时每个子 run 要自己的模型实例：同一个实例被多个协程同时用，
@@ -263,49 +386,188 @@ def build_tools(*, project, parent_run_id, model, tools, system_prompt, depth=0,
             return model
 
     @tool
-    async def spawn_subagent(task: str, label: str = '') -> dict:
+    async def spawn_subagent(
+        task: str, label: str = '', read_only: bool = False, expect_sections: list[str] = []
+    ) -> dict:
         """把一个边界清晰的独立子任务交给子智能体完成。
 
         适合：批量处理同一类文件、多个互不依赖的分析、需要长时间跑又不该占住
         主对话的活儿。任务是独立的一轮，子智能体看不到本轮对话历史，所以 task
-        里要写全必要背景。返回子任务的结论与 run_id；细节去 run_id 查。
+        里要写全必要背景。read_only=True 时以只读模式运行；expect_sections 可选，
+        用于提醒检查输出是否包含关键小节。返回子任务的结论与 run_id；细节去 run_id 查。
         """
-        return await execute(project=project, parent_run_id=parent_run_id, task=task,
-                             model=fresh_model(), tools=usable, system_prompt=system_prompt,
-                             label=label, depth=depth + 1, timeout=timeout,
-                             create_agent=create_agent)
+        parent_ctx = runtime.current.get()
+        title = label or task[:40]
+        _emit_progress(
+            parent_ctx,
+            publish,
+            {
+                'type': 'subagent_progress',
+                'label': title,
+                'total': 1,
+                'done': 0,
+                'succeeded': 0,
+                'failed': 0,
+                'current': title,
+                'status': 'running',
+                'time': int(time.time() * 1000),
+            },
+        )
+        outcome = await execute(
+            project=project,
+            parent_run_id=parent_run_id,
+            task=task,
+            model=fresh_model(),
+            tools=usable,
+            system_prompt=system_prompt,
+            label=label,
+            depth=depth + 1,
+            timeout=timeout,
+            create_agent=create_agent,
+            read_only=bool(read_only),
+            expect_sections=expect_sections,
+        )
+        ok = bool(outcome.get('ok'))
+        _emit_progress(
+            parent_ctx,
+            publish,
+            {
+                'type': 'subagent_progress',
+                'label': title,
+                'total': 1,
+                'done': 1,
+                'succeeded': 1 if ok else 0,
+                'failed': 0 if ok else 1,
+                'current': title,
+                'status': 'completed' if ok else 'failed',
+                'sub_run_id': outcome.get('run_id') or '',
+                'time': int(time.time() * 1000),
+            },
+        )
+        return outcome
 
     @tool
-    async def run_parallel_subagents(tasks: list, label: str = '') -> dict:
+    async def run_parallel_subagents(
+        tasks: list, label: str = '', read_only: bool = True, expect_sections: list[str] = []
+    ) -> dict:
         """把多个互不依赖的子任务同时交给多个子智能体并行完成。
 
         tasks 是字符串数组，每项是一条完整、自包含的任务说明（子智能体看不到
-        本轮对话）。一次最多 6 个。返回每一项的结论与 run_id；某一项失败不影
-        响其它项，各自的状态都在结果里。
+        本轮对话）。一次最多 6 个。默认 read_only=True（只读并发，返回结论由父智能体
+        统一落盘，避免并发写冲突与 catalog 409）；确需并行写入时才显式传 read_only=False。
+        expect_sections 可选，用于软检查每项产出是否包含必需章节。某一项失败不影响其它项。
         """
         items = [str(item).strip() for item in (tasks or []) if str(item).strip()]
         if not items:
             return {'ok': False, 'error': 'tasks 不能为空'}
         if len(items) > PARALLEL_LIMIT:
             items = items[:PARALLEL_LIMIT]
-        runs = await asyncio.gather(*[
-            execute(project=project, parent_run_id=parent_run_id, task=task,
-                    model=fresh_model(), tools=usable, system_prompt=system_prompt,
-                    label=(label + ' ' + str(index + 1)).strip(), depth=depth + 1,
-                    timeout=timeout, create_agent=create_agent)
-            for index, task in enumerate(items)
-        ], return_exceptions=True)
+        parent_ctx = runtime.current.get()
+        total = len(items)
+        group_label = str(label or '').strip()
+        state = {'done': 0, 'succeeded': 0, 'failed': 0}
+        _emit_progress(
+            parent_ctx,
+            publish,
+            {
+                'type': 'subagent_progress',
+                'label': group_label or '并行子任务',
+                'total': total,
+                'done': 0,
+                'succeeded': 0,
+                'failed': 0,
+                'current': '',
+                'status': 'running',
+                'time': int(time.time() * 1000),
+            },
+        )
+
+        async def _run_one(index, task):
+            item_label = (group_label + ' ' + str(index + 1)).strip()
+            try:
+                outcome = await execute(
+                    project=project,
+                    parent_run_id=parent_run_id,
+                    task=task,
+                    model=fresh_model(),
+                    tools=usable,
+                    system_prompt=system_prompt,
+                    label=item_label,
+                    depth=depth + 1,
+                    timeout=timeout,
+                    create_agent=create_agent,
+                    read_only=bool(read_only),
+                    expect_sections=expect_sections,
+                )
+            except BaseException as exc:
+                state['done'] += 1
+                state['failed'] += 1
+                _emit_progress(
+                    parent_ctx,
+                    publish,
+                    {
+                        'type': 'subagent_progress',
+                        'label': group_label or '并行子任务',
+                        'total': total,
+                        'done': state['done'],
+                        'succeeded': state['succeeded'],
+                        'failed': state['failed'],
+                        'current': item_label,
+                        'status': 'failed',
+                        'time': int(time.time() * 1000),
+                    },
+                )
+                return exc
+            ok = bool(outcome.get('ok'))
+            state['done'] += 1
+            if ok:
+                state['succeeded'] += 1
+            else:
+                state['failed'] += 1
+            _emit_progress(
+                parent_ctx,
+                publish,
+                {
+                    'type': 'subagent_progress',
+                    'label': group_label or '并行子任务',
+                    'total': total,
+                    'done': state['done'],
+                    'succeeded': state['succeeded'],
+                    'failed': state['failed'],
+                    'current': item_label,
+                    'status': 'completed' if ok else 'failed',
+                    'sub_run_id': outcome.get('run_id') or '',
+                    'time': int(time.time() * 1000),
+                },
+            )
+            return outcome
+
+        runs = await asyncio.gather(
+            *[_run_one(index, task) for index, task in enumerate(items)], return_exceptions=True
+        )
         results = []
         for task, outcome in zip(items, runs):
             if isinstance(outcome, BaseException):
                 results.append({'ok': False, 'task': task, 'error': type(outcome).__name__ + ': ' + str(outcome)})
             else:
-                results.append({'ok': outcome.get('ok', False), 'task': task,
-                                'run_id': outcome.get('run_id'), 'summary': outcome.get('summary'),
-                                'error': outcome.get('error', ''), 'duration_ms': outcome.get('duration_ms')})
-        return {'ok': any(item['ok'] for item in results), 'count': len(results),
-                'succeeded': sum(1 for item in results if item['ok']),
-                'items': results,
-                'note': '每个子任务的完整轨迹在 /agent/executions/<run_id>，这里只给结论。'}
+                row = {
+                    'ok': outcome.get('ok', False),
+                    'task': task,
+                    'run_id': outcome.get('run_id'),
+                    'summary': outcome.get('summary'),
+                    'error': outcome.get('error', ''),
+                    'duration_ms': outcome.get('duration_ms'),
+                }
+                if outcome.get('missing_sections'):
+                    row['missing_sections'] = outcome['missing_sections']
+                results.append(row)
+        return {
+            'ok': any(item['ok'] for item in results),
+            'count': len(results),
+            'succeeded': sum(1 for item in results if item['ok']),
+            'read_only': bool(read_only),
+            'items': results,
+            'note': '每个子任务的完整轨迹在 /agent/executions/<run_id>，这里只给结论。',
+        }
 
     return [spawn_subagent, run_parallel_subagents]
