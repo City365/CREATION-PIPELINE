@@ -47,6 +47,8 @@ CAPABILITIES.update({
     'set_goal': 'read_or_plan',
     'add_goal_progress': 'read_or_plan',
     'complete_goal': 'read_or_plan',
+    'describe_mcp_tool': 'read_or_plan',
+    'call_mcp_tool': 'external',
 })
 
 # 外部 MCP 工具的名字在运行时才知道（mcp__<server>__<tool>），不可能预先列清单。
@@ -73,7 +75,8 @@ TOOL_TIMEOUTS = {'web_search': 40, 'web_fetch': 40, 'generate_image': 310, 'subm
                  'read_permission': 20, 'list_dir': 60, 'find_files': 60, 'grep_files': 60, 'read_file': 60, 'edit_file': 120, 'write_file': 120,
                  'make_dir': 30, 'move_file': 300, 'copy_file': 300, 'delete_file': 120,
                  'publish_artifact': 120, 'ask_choice': 20, 'read_tool_output': 20, 'spawn_subagent': 620, 'run_parallel_subagents': 620, 'set_goal': 20, 'add_goal_progress': 20, 'complete_goal': 20,
-                 'studio_query': 40, 'bind_asset_subject': 40, 'update_shot_slot': 60, 'assign_media_episode': 40}
+                 'studio_query': 40, 'bind_asset_subject': 40, 'update_shot_slot': 60, 'assign_media_episode': 40,
+                 'describe_mcp_tool': 30, 'call_mcp_tool': 120}
 
 def tool_timeout(name, args, default):
     if name == 'wait_video_job':

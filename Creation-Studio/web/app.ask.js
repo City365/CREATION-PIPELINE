@@ -733,6 +733,8 @@ const ASK_TOOL_ACTIONS = {
   set_goal: ['正在记录任务目标', '已记录任务目标', '记录目标失败'],
   add_goal_progress: ['正在更新目标进度', '已更新目标进度', '更新目标失败'],
   complete_goal: ['正在完成目标收尾', '已完成目标收尾', '目标收尾失败'],
+  describe_mcp_tool: ['正在读取 MCP 工具说明', '已读取 MCP 工具说明', '读取 MCP 说明失败'],
+  call_mcp_tool: ['正在调用 MCP 工具', '已调用 MCP 工具', '调用 MCP 工具失败'],
 };
 
 function askDurationText(ms) {

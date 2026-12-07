@@ -29,8 +29,9 @@ MAX_RESULT_CHARS = 60000
 _SERVERS = {}            # name -> Server
 _LOCK = threading.Lock()
 
-# 上一次 build_mcp_tools 的失败清单，供 receipt / 诊断读
+# 上一次 build_mcp_tools 的失败清单与懒加载目录，供 receipt / 提示词 / 诊断读
 LAST_FAILURES = []
+LAST_LAZY_CATALOG = []
 
 
 class McpError(RuntimeError):
@@ -270,9 +271,35 @@ def _args_model(props, required, name):
     return create_model(name + 'Args', __config__=ConfigDict(extra='allow'), **fields)
 
 
+def _invoke_mcp_tool(server, mcp_name, arguments, project, run_id, publish):
+    from app import spill
+
+    full = 'mcp__' + server.name + '__' + mcp_name
+    started = time.monotonic()
+    try:
+        result = server.call(mcp_name, arguments)
+    except Exception as exc:
+        if publish:
+            publish({'type': 'tool', 'tool': full, 'status': 'error', 'error': str(exc),
+                     'duration_ms': round((time.monotonic() - started) * 1000),
+                     'source': 'mcp', 'server': server.name})
+        return {'ok': False, 'error': str(exc), 'server': server.name, 'tool': mcp_name}
+    text, kinds = text_of(result)
+    duration = round((time.monotonic() - started) * 1000)
+    ok = not result.get('isError', False)
+    if publish:
+        publish({'type': 'tool', 'tool': full, 'status': 'ok' if ok else 'error',
+                 'duration_ms': duration, 'source': 'mcp', 'server': server.name,
+                 'mcp_tool': mcp_name})
+    if ok and len(text) > MAX_RESULT_CHARS:
+        # 超长结果走落盘，和内置工具一致
+        text = spill.write(text, project=project, run_id=run_id, tool=full)
+    return {'ok': ok, 'server': server.name, 'tool': mcp_name, 'content': text,
+            'kinds': kinds, 'duration_ms': duration}
+
+
 def _make_tool(server, config, item, project, run_id, publish):
     from langchain_core.tools import StructuredTool
-    from app import spill
 
     mcp_name = item.get('name')
     full = 'mcp__' + server.name + '__' + mcp_name
@@ -283,27 +310,7 @@ def _make_tool(server, config, item, project, run_id, publish):
 
     def call(**kwargs):
         arguments = {k: v for k, v in kwargs.items() if v is not None}
-        started = time.monotonic()
-        try:
-            result = server.call(mcp_name, arguments)
-        except Exception as exc:
-            if publish:
-                publish({'type': 'tool', 'tool': full, 'status': 'error', 'error': str(exc),
-                         'duration_ms': round((time.monotonic() - started) * 1000),
-                         'source': 'mcp', 'server': server.name})
-            return {'ok': False, 'error': str(exc), 'server': server.name, 'tool': mcp_name}
-        text, kinds = text_of(result)
-        duration = round((time.monotonic() - started) * 1000)
-        ok = not result.get('isError', False)
-        if publish:
-            publish({'type': 'tool', 'tool': full, 'status': 'ok' if ok else 'error',
-                     'duration_ms': duration, 'source': 'mcp', 'server': server.name,
-                     'mcp_tool': mcp_name})
-        if ok and len(text) > MAX_RESULT_CHARS:
-            # 超长结果走落盘，和内置工具一致
-            text = spill.write(text, project=project, run_id=run_id, tool=full)
-        return {'ok': ok, 'server': server.name, 'tool': mcp_name, 'content': text,
-                'kinds': kinds, 'duration_ms': duration}
+        return _invoke_mcp_tool(server, mcp_name, arguments, project, run_id, publish)
 
     call.__name__ = full
     call.__doc__ = description
@@ -314,31 +321,93 @@ def _make_tool(server, config, item, project, run_id, publish):
     return tool
 
 
+def _build_lazy_tools(lazy_servers, project, run_id, publish):
+    from langchain_core.tools import tool as make_tool
+
+    @make_tool
+    def describe_mcp_tool(server: str, tool: str) -> dict:
+        """查看按需加载（lazy）的外部 MCP 工具的参数 schema 与说明。调用 call_mcp_tool 前先用它确认参数名和类型。"""
+        entry = lazy_servers.get(str(server or '').strip())
+        if not entry:
+            return {'ok': False, 'error': '未知懒加载 MCP 服务器，可选：' + '、'.join(sorted(lazy_servers))}
+        item = entry['items'].get(str(tool or '').strip())
+        if not item:
+            return {'ok': False, 'error': '服务器 ' + server + ' 中未找到工具 ' + str(tool) + '，可选：' + '、'.join(sorted(entry['items']))}
+        schema = item.get('inputSchema') or item.get('input_schema') or {}
+        return {'ok': True, 'server': server, 'tool': item.get('name'),
+                'description': str(item.get('description') or ''), 'inputSchema': schema}
+
+    @make_tool
+    def call_mcp_tool(server: str, tool: str, arguments: dict | None = None) -> dict:
+        """调用按需加载（lazy）的外部 MCP 工具。请先用 describe_mcp_tool 查看参数结构，再传 arguments 字典。"""
+        entry = lazy_servers.get(str(server or '').strip())
+        if not entry:
+            return {'ok': False, 'error': '未知懒加载 MCP 服务器，可选：' + '、'.join(sorted(lazy_servers))}
+        tool_name = str(tool or '').strip()
+        if tool_name not in entry['items']:
+            return {'ok': False, 'error': '服务器 ' + server + ' 中未找到工具 ' + tool_name}
+        args = arguments if isinstance(arguments, dict) else {}
+        return _invoke_mcp_tool(entry['server'], tool_name, args, project, run_id, publish)
+
+    return [describe_mcp_tool, call_mcp_tool]
+
+
+def lazy_prompt_block(catalog=None):
+    """生成懒加载 MCP 工具的精简目录提示段（只列服务器与工具名，不塞完整 JSON Schema）。"""
+    rows = catalog if catalog is not None else LAST_LAZY_CATALOG
+    if not rows:
+        return ''
+    lines = []
+    for entry in rows:
+        names = ', '.join(entry.get('tools') or [])
+        if names:
+            lines.append('- ' + str(entry.get('server') or '') + ': ' + names)
+    if not lines:
+        return ''
+    return ('\n【按需外部 MCP 工具】以下外部工具采用懒加载，未提前展开参数结构；'
+            '需要使用时先调用 describe_mcp_tool(server, tool) 查看参数，再调用 call_mcp_tool(server, tool, arguments)：\n'
+            + '\n'.join(lines))
+
+
 def build_mcp_tools(configs, project='', run_id='', publish=None):
     """把配置里的 MCP 服务器工具包成 LangChain 工具。
 
-    单个 server 起不来只丢它自己的工具，不抛异常——外部服务不该拖垮主流程。
-    失败清单写进 LAST_FAILURES，供 receipt 与诊断读。
+    支持 server 配置 `loading: "eager" | "lazy"`（默认读 WMD_MCP_DEFAULT_LOADING 或 eager）：
+    - eager：直接把每个工具展开成 mcp__<server>__<tool>；
+    - lazy：只记录工具名到 LAST_LAZY_CATALOG，暴露 describe_mcp_tool + call_mcp_tool 两把入口工具。
     """
-    global LAST_FAILURES
+    global LAST_FAILURES, LAST_LAZY_CATALOG
     tools = []
     failures = []
+    lazy_servers = {}
+    lazy_catalog = []
+    default_loading = os.getenv('WMD_MCP_DEFAULT_LOADING', 'eager').strip().lower()
     for config in (configs or []):
         if not isinstance(config, dict):
             continue
         name = str(config.get('name') or '').strip()
         if not name:
             continue
+        loading = str(config.get('loading') or default_loading or 'eager').strip().lower()
         try:
             server = server_for(config)
             available = server.list_tools()
         except Exception as exc:
             failures.append({'name': name, 'error': str(exc)})
             continue
+        if loading == 'lazy':
+            items_map = {str(item.get('name')): item for item in available if item.get('name')}
+            if items_map:
+                lazy_servers[name] = {'server': server, 'items': items_map}
+                lazy_catalog.append({'server': name, 'tools': list(items_map.keys())})
+            continue
         for item in available:
             try:
                 tools.append(_make_tool(server, config, item, project, run_id, publish))
             except Exception as exc:
                 failures.append({'name': name, 'tool': item.get('name'), 'error': str(exc)})
+    if lazy_servers:
+        tools.extend(_build_lazy_tools(lazy_servers, project, run_id, publish))
     LAST_FAILURES = failures
+    LAST_LAZY_CATALOG = lazy_catalog
     return tools

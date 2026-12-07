@@ -447,6 +447,7 @@ async def _chat(req,project,authorization,picks=None):
     if any(t.name == 'web_search' for t in tools): base_prompt += WEB_PROMPT
     else: base_prompt += '\n【联网检索关闭】本轮未启用联网检索，不可声称已搜索或读取网络网页，也不要通过命令工具绕过联网开关。需要实时资料时提示用户开启输入框旁的联网检索。'
     base_prompt += goal_store.prompt_block(goal_state)
+    base_prompt += mcp.lazy_prompt_block()
     if not tools_ok:
         base_prompt += ('\n\n【渠道能力】当前模型所在渠道不支持工具调用（function calling），所以本地文件工具、命令工具、生图生视频工具都无法执行。'
                        '禁止声称已经调用工具或已经写盘；需要落盘/移动文件时，如实说明是渠道限制，并提示用户把模型切到支持工具调用的渠道（deepseek-flash、gemini-3.8-flash），'
