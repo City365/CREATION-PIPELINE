@@ -694,6 +694,7 @@ function askTraceAutoLoad(chat) {
 /* ---- 执行中的实时状态：不是固定一句「执行中」，而是跟着工具在干什么走 ---- */
 const ASK_TOOL_ACTIONS = {
   run_command: ['准备运行命令', '执行了命令', '命令执行失败'],
+  edit_file: ['正在局部编辑文件', '已编辑文件', '编辑文件失败'],
   write_file: ['准备写入文件', '已写入文件', '写入文件失败'],
   read_file: ['准备读取文件', '已读取文件', '读取文件失败'],
   list_dir: ['准备查看目录', '已查看目录', '查看目录失败'],
@@ -702,15 +703,30 @@ const ASK_TOOL_ACTIONS = {
   copy_file: ['准备复制文件', '已复制文件', '复制文件失败'],
   delete_file: ['准备删除文件', '已删除文件', '删除文件失败'],
   read_permission: ['正在确认权限', '已确认权限', '确认权限失败'],
+  list_creation_models: ['正在读取可用模型', '已读取可用模型', '读取可用模型失败'],
   generate_image: ['准备生成图片', '已生成图片', '生成图片失败'],
   submit_video_job: ['准备提交视频任务', '已提交视频任务', '提交视频任务失败'],
+  check_video_job: ['正在查询视频进度', '已查询视频进度', '查询视频进度失败'],
+  wait_video_job: ['正在等待视频成片', '视频已生成', '等待视频成片失败'],
+  probe_video: ['正在读取视频信息', '已读取视频信息', '读取视频信息失败'],
   extract_frames: ['准备抽帧', '已抽帧', '抽帧失败'],
+  describe_image: ['正在识图分析', '已完成识图分析', '识图分析失败'],
+  search_workspace_documents: ['正在检索项目文档', '已检索项目文档', '检索项目文档失败'],
+  read_workspace_document: ['正在读取项目文档', '已读取项目文档', '读取项目文档失败'],
   create_workspace_artifact: ['准备写入交付文件', '已写入交付文件', '写入交付文件失败'],
   publish_artifact: ['准备交付文件', '已交付文件', '交付文件失败'],
   create_task_plan: ['正在制定计划', '已制定计划', '制定计划失败'],
   record_step_result: ['正在记录步骤结果', '已记录步骤结果', '记录步骤结果失败'],
   read_analysis_guidance: ['正在读取指导文档', '已读取指导文档', '读取指导文档失败'],
   ask_choice: ['正在准备选项面板', '已发出选项面板', '选项面板失败'],
+  web_search: ['正在联网检索', '已完成联网检索', '联网检索失败'],
+  web_fetch: ['正在读取网页内容', '已读取网页内容', '读取网页失败'],
+  read_tool_output: ['正在回读完整输出', '已回读完整输出', '回读输出失败'],
+  spawn_subagent: ['正在派发子智能体', '子智能体已完成', '子智能体执行失败'],
+  run_parallel_subagents: ['正在并行执行子任务', '并行子任务已完成', '并行子任务失败'],
+  set_goal: ['正在记录任务目标', '已记录任务目标', '记录目标失败'],
+  add_goal_progress: ['正在更新目标进度', '已更新目标进度', '更新目标失败'],
+  complete_goal: ['正在完成目标收尾', '已完成目标收尾', '目标收尾失败'],
 };
 
 function askDurationText(ms) {
@@ -723,13 +739,60 @@ function askDurationText(ms) {
 // 这一步在做什么：工具名 + 参数/结果摘要（命令、路径、文件名）
 function askLiveStatus(msg) {
   const live = (msg && msg.live) || null;
-  if (!live || !live.tool) return { text: '正在分析请求', detail: (live && live.detail) || '' };
+  if (!live || !live.tool) {
+    return {
+      text: live && live.phase === 'thinking' && live.detail ? '正在生成回复' : '正在分析请求',
+      detail: (live && live.detail) || '',
+    };
+  }
   const phases = ASK_TOOL_ACTIONS[live.tool];
   const word = live.phase === 'running' ? 0 : live.phase === 'failed' ? 2 : 1;
   const text = phases
     ? phases[word]
     : live.phase === 'running' ? '准备执行 ' + live.tool : live.phase === 'failed' ? '执行 ' + live.tool + ' 失败' : '已执行 ' + live.tool;
   return { text, detail: live.detail || '' };
+}
+
+function askGenerationSummary(chat) {
+  const msg = [...((chat && chat.messages) || [])].reverse().find((m) => m.role === 'assistant');
+  if (msg && msg.execution && msg.execution.status === 'awaiting_decision') {
+    return { title: '等待你的决定', sub: '本轮已触达额度上限，请在上方选择继续或停止' };
+  }
+  const live = askLiveStatus(msg);
+  const tools = (msg && msg.liveTools) || [];
+  const runningTools = tools.filter((t) => t.status === 'running').length;
+  const steps = (msg && msg.execution && msg.execution.plan && msg.execution.plan.steps) || [];
+  const meta = [];
+  if (steps.length) {
+    const done = steps.filter((s) => s.status === 'completed').length;
+    meta.push('步骤 ' + done + '/' + steps.length);
+  }
+  if (runningTools > 1) meta.push(runningTools + ' 个工具并行中');
+  if (tools.length) meta.push('已调 ' + tools.length + ' 次工具');
+  const detail = live.detail || (meta.length ? '' : '整理问题与所选技能…');
+  const sub = [...meta, detail].filter(Boolean).join(' · ');
+  return { title: live.text || '模型回复生成中', sub };
+}
+
+function askGenerationBarHtml(chat, a) {
+  if (!a || !a.generating) return '';
+  const info = askGenerationSummary(chat);
+  const elapsed = Math.max(0, Math.round((Date.now() - (a.startedAt || Date.now())) / 1000)) + 's';
+  return `<div class="ask-generation"><span class="ask-pulse"></span><b class="ask-gen-title">${esc(info.title)}</b><span class="ask-gen-sub">${esc(info.sub)}</span><span class="ask-gen-elapsed">${elapsed}</span><button type="button" data-act="ask-stop">停止</button></div>`;
+}
+
+function askSyncGenerationBar(chatId) {
+  const a = askState();
+  if (!a.generating) return;
+  const chat = askActive();
+  if (!chat || (chatId && chat.id !== chatId)) return;
+  const bar = document.querySelector('.ask-generation');
+  if (!bar) return;
+  const info = askGenerationSummary(chat);
+  const titleEl = bar.querySelector('.ask-gen-title');
+  const subEl = bar.querySelector('.ask-gen-sub');
+  if (titleEl && titleEl.textContent !== info.title) titleEl.textContent = info.title;
+  if (subEl && subEl.textContent !== info.sub) subEl.textContent = info.sub;
 }
 
 let askLiveTimer = 0;
@@ -754,8 +817,21 @@ function askHeading(exec, pending, msg) {
     const live = askLiveStatus(msg);
     return live.detail ? live.text + ' · ' + live.detail : live.text;
   }
-  const labels = { completed: '已完成', succeeded: '已完成', partial: '部分完成', blocked: '待补充', failed: '执行失败', cancelled: '已停止', budget_exceeded: '已达预算上限', interrupted: '执行中断' };
-  const status = labels[(exec && (exec.outcome || exec.status)) || ''] || '历史回复';
+  const labels = { completed: '已完成', succeeded: '已完成', partial: '部分完成', blocked: '待补充', failed: '执行失败', cancelled: '已停止', budget_exceeded: '已达本轮上限', interrupted: '执行中断', max_tokens: '输出到上限' };
+  // 「预算」这个词会让人以为是花钱的口径：这里按真实原因说清楚到底撞了哪条保护。
+  const stopLabels = {
+    model_calls_exceeded: '本轮调用次数用完',
+    tool_calls_exceeded: '本轮工具次数用完',
+    total_tokens_exceeded: '单次上下文超出窗口',
+    repeated_tool_calls_exceeded: '工具重复调用已拦下',
+    deadline_exceeded: '本轮时长用完',
+    output_tokens_exceeded: '已写到单步上限，可继续',
+  };
+  // 单次输出写满 = 这一步结束，不是失败：说清「可继续」，别让用户以为任务被掐死了。
+  const reason = exec && exec.reason_code;
+  const status = (reason && stopLabels[reason])
+    || (exec && exec.output_limited ? '已写到单步上限，可继续' : null)
+    || labels[(exec && (exec.outcome || exec.status)) || ''] || '历史回复';
   const ms = exec && (exec.duration_ms != null ? exec.duration_ms : (exec.finished_at != null && exec.started_at != null ? exec.finished_at - exec.started_at : null));
   if (ms == null || !Number.isFinite(ms)) return status;
   return status + '，用时' + askDurationText(ms);
@@ -1634,7 +1710,11 @@ function askTurnStats(ex) {
   if (!ex) return null;
   const turn = ex.turn || null;
   if (turn && turn.stats && typeof turn.stats === 'object') return turn.stats;
-  return ex.timing || null;
+  if (ex.timing) return ex.timing;
+  // 异常收尾的轮次可能没写出 timing：退回账本里的调用次数，别把「16 次」显示成「0 次」。
+  const b = ex.budget || null;
+  if (b && (b.model_calls || b.tool_calls)) return { model_calls: Number(b.model_calls) || 0, tool_calls: Number(b.tool_calls) || 0 };
+  return null;
 }
 
 function askSessionStats(chat) {
@@ -1677,9 +1757,10 @@ function askSessionStats(chat) {
 const ASK_ICO_CLOCK = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><circle cx="8" cy="8" r="5.7" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M8 4.7V8.2l2.3 1.4" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg>';
 const ASK_ICO_DB = '<svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true"><ellipse cx="8" cy="4.4" rx="5.2" ry="2.2" fill="none" stroke="currentColor" stroke-width="1.2"/><path d="M2.8 4.4v7.2c0 1.2 2.3 2.2 5.2 2.2s5.2-1 5.2-2.2V4.4" fill="none" stroke="currentColor" stroke-width="1.2"/></svg>';
 
-// 状态条不缩写：位置够用，27,506 比 28k 多不了几个像素，省这一眼不值当。
+// 全站 token 只认一套口径：≥1M 用 M，≥1K 用 K，小值原样（实现在 askFmtTokens）。
+// 精确数字放 title，不再出现 63,969 这种和 63.9K 并存的写法。
 function askFullTokens(value) {
-  return Math.max(0, Math.round(Number(value) || 0)).toLocaleString('en-US');
+  return askFmtTokens(value);
 }
 
 // 占用比例统一一位小数，整数就省掉 .0：1% / 10.4% / 96.4%
@@ -1698,8 +1779,9 @@ function askStatDockHtml() {
   const tipActivity = '本会话已跑 ' + s.turns + ' 轮 / ' + s.steps + ' 次模型调用'
     + (s.llm ? ' · 模型 ' + askSecs(s.llm) : '') + (s.tool ? ' · 工具 ' + askSecs(s.tool) : '')
     + (s.ttftAvg ? ' · 首字均值 ' + askSecs(s.ttftAvg) : '');
-  const tipUsage = '输入 ' + s.input + ' / 输出 ' + s.output
-    + (s.cacheRate != null ? ' · 缓存读 ' + s.cacheRead + '（' + s.cacheTurns + ' 轮有完整上报）' : ' · 渠道未上报缓存明细');
+  const tipUsage = '输入 ' + askFmtTokens(s.input) + ' / 输出 ' + askFmtTokens(s.output)
+    + '（' + s.input + ' / ' + s.output + '）'
+    + (s.cacheRate != null ? ' · 缓存读 ' + askFmtTokens(s.cacheRead) + '（' + s.cacheTurns + ' 轮有完整上报）' : ' · 渠道未上报缓存明细');
   return `<div class="ask-stat-dock">
     <span class="ask-stat-group" data-composer-stat="activity" title="${esc(tipActivity)}"><i class="ask-stat-ico">${ASK_ICO_CLOCK}</i><span>${esc(activity.join(' · '))}</span></span>
     <span class="ask-stat-sep" aria-hidden="true"></span>
@@ -1718,17 +1800,18 @@ function askTurnUsageHtml(m) {
   const head = [];
   if (t.tps) head.push(t.tps + ' token/s');
   if (t.ttft_ms) head.push('首字 ' + askSecs(t.ttft_ms));
-  head.push('输出 ' + u.output_tokens + ' tokens');
+  head.push('输出 ' + askFmtTokens(u.output_tokens) + ' tokens');
+  const exact = (v) => (v == null ? '—' : String(v));
   const rows = [['模型耗时', t.llm_ms != null ? askSecs(t.llm_ms) : '—'],
     ['工具耗时', t.tool_ms != null ? askSecs(t.tool_ms) : '—'],
     ['解码', t.decode_ms != null ? askSecs(t.decode_ms) : '—'],
     ['模型调用', (t.model_calls || 0) + ' 次'],
     ['工具调用', (t.tool_calls || 0) + ' 次'],
-    ['输入 tokens', u.input_tokens ?? '—'],
-    ['输出 tokens', u.output_tokens ?? '—']];
+    ['输入 tokens', askFmtTokens(u.input_tokens), exact(u.input_tokens)],
+    ['输出 tokens', askFmtTokens(u.output_tokens), exact(u.output_tokens)]];
   return `<details class="ask-turn-usage">
     <summary>${esc(head.join(' · '))}</summary>
-    <div class="ask-turn-usage-body">${rows.map(([k, v]) => `<span><i>${esc(k)}</i><b>${esc(String(v))}</b></span>`).join('')}</div>
+    <div class="ask-turn-usage-body">${rows.map(([k, v, exact]) => `<span><i>${esc(k)}</i><b title="${esc(exact || String(v))}">${esc(String(v))}</b></span>`).join('')}</div>
   </details>`;
 }
 
@@ -1736,15 +1819,16 @@ function askSpeedHtml(m) {
   const usage = (m && m.execution && m.execution.usage) || null;
   const t = askTurnStats(m && m.execution);
   const parts = [];
-  if (usage) parts.push('输入 ' + (usage.input_tokens ?? '?') + ' / 输出 ' + (usage.output_tokens ?? '?'));
+  if (usage) parts.push('输入 ' + askFmtTokens(usage.input_tokens ?? 0) + ' / 输出 ' + askFmtTokens(usage.output_tokens ?? 0));
   if (t && t.tps) parts.push(t.tps + ' token/s');
   if (t && t.ttft_ms) parts.push('首字 ' + (t.ttft_ms / 1000).toFixed(1) + 's');
   if (!parts.length) return '';
-  const tip = t ? ['模型 ' + ((t.llm_ms || 0) / 1000).toFixed(2) + 's',
+  const tip = ['输入 ' + (usage ? usage.input_tokens : '?') + ' / 输出 ' + (usage ? usage.output_tokens : '?') + ' tokens'];
+  if (t) tip.push('模型 ' + ((t.llm_ms || 0) / 1000).toFixed(2) + 's',
     '工具 ' + ((t.tool_ms || 0) / 1000).toFixed(2) + 's',
     '解码 ' + ((t.decode_ms || 0) / 1000).toFixed(2) + 's',
-    '模型调用 ' + (t.model_calls || 0) + ' 次 · 工具 ' + (t.tool_calls || 0) + ' 次'].join(' · ') : '';
-  return `<span class="ask-usage" title="${esc(tip)}">${esc(parts.join(' · '))}</span>`;
+    '模型调用 ' + (t.model_calls || 0) + ' 次 · 工具 ' + (t.tool_calls || 0) + ' 次');
+  return `<span class="ask-usage" title="${esc(tip.join(' · '))}">${esc(parts.join(' · '))}</span>`;
 }
 
 // 压缩卡片：时间线上看得见「哪一次压了多少条」，正文可展开。
@@ -1788,6 +1872,39 @@ function askChoiceQuestions(card) {
     return [{ id: 'q1', question: card.question, options: card.options || [], multi: !!card.multi, allow_text: card.allow_text !== false }];
   }
   return [];
+}
+
+// 额度到顶不是「任务结束」，是「等你一句决定」：后端把循环停在发请求之前，
+// 消息历史、工具结果、计划、已落盘文件全在内存里，这里选完就从原处接着跑。
+function askBudgetAskHtml(m, index) {
+  const ask = m && (m.budgetAsk || (m.execution && m.execution.decision));
+  if (!ask || m.role === 'user') return '';
+  const state = ask.state || 'pending';
+  const open = state === 'pending';
+  const limits = ask.limit || {};
+  const used = ask.used || {};
+  const grant = ask.grant || {};
+  const bits = [];
+  if (grant.model_calls) bits.push('模型调用上限放宽到 ' + grant.model_calls + ' 次');
+  if (grant.tool_calls) bits.push('工具调用上限放宽到 ' + grant.tool_calls + ' 次');
+  if (grant.seconds) bits.push('时长放宽到 ' + Math.round(grant.seconds / 60) + ' 分钟');
+  if (grant.total_tokens) bits.push('上下文窗口放宽到 ' + askFmtTokens(grant.total_tokens));
+  const chosen = (ask.options || []).find((o) => o.action === ask.chosen) || null;
+  const usedBits = [];
+  if (ask.kind === 'model_calls') usedBits.push('已用 ' + (used.model_calls || 0) + ' / ' + (limits.model_calls || 0) + ' 次');
+  else if (ask.kind === 'tool_calls') usedBits.push('已用 ' + (used.tool_calls || 0) + ' / ' + (limits.tool_calls || 0) + ' 次');
+  else if (ask.kind === 'rounds') usedBits.push('已自动换轮 ' + ((m.rounds || []).length + 1) + ' 轮');
+  else if (ask.kind === 'deadline') usedBits.push('已跑 ' + Math.round((ask.elapsed_ms || 0) / 60000) + ' 分钟');
+  else usedBits.push('单次请求 ' + askFmtTokens(used.last_request_tokens || 0) + ' / ' + askFmtTokens(limits.total_tokens || 0));
+  const busy = !!ask._busy;
+  const options = open ? `<div class="ask-budget-opts">${(ask.options || []).map((o) => `<button type="button" class="ask-budget-opt${o.recommended ? ' is-primary' : ''}${o.action === 'stop' ? ' is-quiet' : ''}" data-act="ask-budget-decide" data-index="${index}" data-action="${esc(o.action)}" ${busy ? 'disabled' : ''} title="${esc(o.hint || '')}"><b>${esc(o.label || '')}</b><span>${esc(o.hint || '')}</span></button>`).join('')}</div>
+    <p class="ask-budget-foot">${busy ? '正在提交…' : '选完立刻从当前这一步接着做，不重跑、不丢已完成的产出。也可以直接点停止，按“停下保存成果”处理。'}</p>`
+    : `<p class="ask-budget-result">${state === 'stopped' ? '已停下，成果已保存：计划、已完成步骤和文件都在，随时可以继续。' : (state === 'timeout' ? '等太久没人选，已按“停下保存成果”处理。' : ('已继续' + (chosen ? '：' + esc(chosen.label) : '') + (bits.length ? '（' + esc(bits.join('；')) + '）' : '')))}</p>`;
+  return `<div class="ask-budget${open ? ' is-pending' : ' is-resolved'}" role="${open ? 'alert' : 'status'}" data-budget="${esc(ask.id || '')}">
+    <div class="ask-budget-head"><span class="ask-budget-badge">${open ? '需要你决定' : '已决定'}</span><b>${esc(ask.title || '额度到顶')}</b><span class="ask-budget-meta">${esc(usedBits.join(' · '))}</span></div>
+    ${open ? `<p class="ask-budget-msg">${esc(ask.message || '')}</p>` : ''}
+    ${options}
+  </div>`;
 }
 
 function askChoiceNoteHtml(m) {
@@ -2073,6 +2190,15 @@ function askVisibleReply(text) {
     .replace(/<(?:ask_choice|questions)\b[^>]*$/gi, '');
 }
 
+// 额度到头自动换轮：循环没停过，只是换了一轮。这条提示要读起来像「继续」，不像「出事」。
+function askRoundNoticeHtml(m) {
+  const n = m && m.roundNotice;
+  if (!n) return '';
+  const total = ((m.rounds || []).length + 1);
+  const calls = (m.rounds || []).reduce((sum, r) => sum + (Number(r.model_calls) || 0), 0);
+  return `<div class="ask-round-notice"><span class="ask-round-badge">第 ${n.round}${n.limit ? ' / ' + n.limit : ''} 轮</span><span class="ask-round-text">上一轮${n.reason ? '「' + esc(n.reason) + '」，' : ''}已自动接着做（同一会话，已完成步骤与文件都在）${total > 1 ? '；累计 ' + total + ' 轮' : ''}${calls ? ' · ' + calls + ' 次模型调用' : ''}</span></div>`;
+}
+
 function askMessageHtml(m, index, messages, a) {
   if (m.role === 'compacted') return askCompactionCardHtml(m, index);
   const mine = m.role === 'user';
@@ -2082,15 +2208,18 @@ function askMessageHtml(m, index, messages, a) {
   const shown = mine ? rawShown : askVisibleReply(rawShown);
   return `<article class="ask-message ${mine ? 'is-user' : 'is-assistant'}" data-msg-index="${index}" data-msg-id="${esc(m.id || '')}">
     <div class="ask-message-body">
+      ${mine && m.auto_round ? `<div class="ask-auto-head">⟳ 自动续跑 · 第 ${m.auto_round} 轮</div>` : ''}
+      ${mine ? '' : askRoundNoticeHtml(m)}
       ${mine ? '' : askTraceHtml(m, pending)}
-      ${(!mine && m.error && !m.text) ? `<div class="ask-inline-error">⚠ ${esc(m.error)}</div>` : ''}
+      ${(!mine && m.error && !m.text) ? `<div class="ask-inline-error${m.errorKept ? ' is-kept' : ''}">${m.errorKept ? '■' : '⚠'} ${esc(m.error)}</div>` : ''}
       ${(!mine && m.execution && m.execution.resource_context) ? `<div class="ask-resource" title="${esc(m.execution.resource_context.snapshot_hash || '')}">🗂 ${esc(m.execution.resource_context.dataset ? m.execution.resource_context.dataset.name + ' · v' + m.execution.resource_context.dataset.version_num : '未选择数据')}</div>` : ''}
-      ${shown ? (mine && shown.length > 1024 ? `<details class="ask-longmsg"><summary><span>📄</span><b>长文本</b><small>${shown.length} 字 · 点击展开</small></summary><pre>${esc(shown)}</pre></details>` : (mine ? `<div class="ask-message-text is-plain">${esc(shown)}</div>` : guHtmlFor(shown, m))) : (pending ? '<div class="ask-typing"><i></i><i></i><i></i></div>' : '')}
+      ${shown ? ((mine && (shown.length > 1024 || m.auto_round)) ? `<details class="ask-longmsg"><summary><span>📄</span><b>${m.auto_round ? '续跑交接' : '长文本'}</b><small>${shown.length} 字 · 点击展开</small></summary><pre>${esc(shown)}</pre></details>` : (mine ? `<div class="ask-message-text is-plain">${esc(shown)}</div>` : guHtmlFor(shown, m))) : (pending ? '<div class="ask-typing"><i></i><i></i><i></i></div>' : '')}
       ${askFilesHtml(mine ? (m.files || []) : (m.execution && m.execution.artifacts) || [])}
       ${(!mine && (m.media || []).length) ? `<div class="ask-media-grid">${m.media.map((f, mi) => `<button type="button" class="ask-media" data-act="ask-open-media" data-index="${index}" data-media="${mi}" title="${esc(f.name || '')}">
         ${f.kind === 'video' ? `<video src="${esc(f.url)}" muted preload="metadata"></video><span class="ask-media-play">▶</span>` : `<img src="${esc(f.url)}" alt="" loading="lazy" />`}
         <span class="ask-media-name">${esc(f.name || '')}</span>
       </button>`).join('')}</div>` : ''}
+      ${mine ? '' : askBudgetAskHtml(m, index)}
       ${mine ? '' : askChoiceNoteHtml(m)}
       ${mine ? '' : askSupplementNoteHtml(m)}
       ${mine ? '' : askTurnUsageHtml(m)}
@@ -2205,7 +2334,7 @@ function askComposerHtml() {
         <button type="button" class="ask-ref-toggle ${a.refImages ? 'is-on' : ''}" data-act="ask-toggle-refs" aria-pressed="${a.refImages}" title="参考出图开关">出图</button>
         <button type="button" class="ask-ref-toggle ${a.webSearch ? 'is-on' : ''}" data-act="ask-toggle-web" role="switch" aria-checked="${!!a.webSearch}" title="${a.webSearch ? '联网已开启，下次发送可搜索和读取网页' : '联网已关闭，下次发送不提供联网工具'}">🌐 联网</button>
         <select class="ask-select" id="ask-model" title="模型">
-          ${models.map((m) => `<option value="${esc(m.id)}" ${m.id === a.modelId ? 'selected' : ''} title="上下文 ${m.context_tokens ? Math.round(m.context_tokens / 1000) + 'k' : '默认 500k'}">${esc(m.label)}${m.context_tokens ? ' · ' + Math.round(m.context_tokens / 1000) + 'k' : ''}</option>`).join('') || '<option value="">默认模型</option>'}
+          ${models.map((m) => `<option value="${esc(m.id)}" ${m.id === a.modelId ? 'selected' : ''} title="上下文 ${m.context_tokens ? askFmtTokens(m.context_tokens) : '默认 500K'}">${esc(m.label)}${m.context_tokens ? ' · ' + askFmtTokens(m.context_tokens) : ''}</option>`).join('') || '<option value="">默认模型</option>'}
         </select>
         ${efforts.length ? `<select class="ask-select" id="ask-effort" title="思考强度">${efforts.map((e) => `<option value="${esc(e)}" ${e === a.effort ? 'selected' : ''}>思考 ${esc(ASK_EFFORT_LABELS[e] || e)}</option>`).join('')}</select>` : ''}
         <span class="ask-draft-count">${(a.draft || '').length}/3000</span>
@@ -2283,10 +2412,13 @@ function askContextStats() {
   return { used, total, ratio: total ? Math.max(0, Math.min(1, used / total)) : 0, exact };
 }
 
+// token 统一走紧凑单位：≥1M 用 M（百万），≥1K 用 K，小值原样。
+// 精确数字不丢，悬停 title 里给完整值——统计要短，核对时要准。
 function askFmtTokens(value) {
   const n = Math.max(0, Math.round(Number(value) || 0));
-  if (n >= 1000000) return (n / 1000000).toFixed(1).replace(/\.0$/, '') + 'm';
-  if (n >= 1000) return Math.round(n / 1000) + 'k';
+  const trim = (x, digits) => x.toFixed(digits).replace(/\.?0+$/, '');
+  if (n >= 1000000) return trim(n / 1000000, 2) + 'M';
+  if (n >= 1000) return trim(n / 1000, 1) + 'K';
   return String(n);
 }
 
@@ -3015,7 +3147,7 @@ function renderScript() {
         <div class="ask-messages" id="ask-messages">
           ${a.error ? `<div class="ask-error">${esc(a.error)}</div>` : ''}
           ${messages.length ? `<div class="ask-message-list">${askMessagesHtml(chat)}
-            ${a.generating ? `<div class="ask-generation"><span class="ask-pulse"></span><b>模型回复生成中</b><span>整理问题与所选技能…</span><span class="ask-gen-elapsed">0s</span><button type="button" data-act="ask-stop">停止</button></div>` : ''}
+            ${askGenerationBarHtml(chat, a)}
           </div>` : askWelcomeHtml()}
         </div>
         ${askTurnsHtml(chat)}
@@ -3751,7 +3883,7 @@ function askRenderMessages() {
   if (!chat.messages.length) { host.innerHTML = askWelcomeHtml(); return; }
   askBindScrollPin(host);
   host.innerHTML = `<div class="ask-message-list">${askMessagesHtml(chat)}
-    ${a.generating ? `<div class="ask-generation"><span class="ask-pulse"></span><b>模型回复生成中</b><span>整理问题与所选技能…</span><span class="ask-gen-elapsed">0s</span><button type="button" data-act="ask-stop">停止</button></div>` : ''}
+    ${askGenerationBarHtml(chat, a)}
   </div>`;
   guHydrateRefs(host);
   if (wantBottom) askHoldScroll(host, { atBottom: true });
@@ -3833,16 +3965,21 @@ function askApplyEvent(msg, data, chatId) {
       if (idx >= 0) msg.execution.plan.steps[idx] = data.step;
     }
   }
-  if (['start','process','trace','done','run_finished'].includes(data.type)) askSyncPlanDock(chatId);
+  if (['start','process','trace','done','run_finished'].includes(data.type)) {
+    askSyncPlanDock(chatId);
+    askSyncGenerationBar(chatId);
+  }
   if (data.type === 'summary' && msg.execution) msg.execution.summary = data.text;
   if (data.type === 'tool_call') {
     askRecordLiveTool(msg, data);
     msg.live = { tool: data.tool || '', detail: data.detail || '', phase: 'running', time: Number(data.time) || Date.now() };
     if (msg._t0 == null) msg._t0 = Number(data.time) || Date.now();
+    askSyncGenerationBar(chatId);
   }
   if (data.type === 'tool_result') {
     askRecordLiveTool(msg, data);
     msg.live = { tool: data.tool || '', detail: data.detail || '', phase: data.ok === false ? 'failed' : 'done', time: Number(data.time) || Date.now() };
+    askSyncGenerationBar(chatId);
   }
   if (data.type === 'media' && Array.isArray(data.files)) {
     msg.media = msg.media || [];
@@ -3921,6 +4058,7 @@ function askApplyEvent(msg, data, chatId) {
     const line = String(msg.text || '').replace(/\s+/g, ' ').trim().slice(-60);
     msg.live = { tool: '', detail: line, phase: 'thinking', time: Date.now() };
     if (msg._t0 == null) msg._t0 = Date.now();
+    askSyncGenerationBar(chatId);
   }
   if (data.type === 'start' && data.execution) {
     const a = askState();
@@ -3931,9 +4069,51 @@ function askApplyEvent(msg, data, chatId) {
       askRenderAll();
     }
   }
+  if (data.type === 'round_started') {
+    // 额度到头自动换轮：这一轮结束了，任务没结束。把它记下来，界面上是一行「第 2 轮接着做」，
+    // 不是一句「任务已停止」——因为循环从来没停过。
+    msg.rounds = msg.rounds || [];
+    if (data.previous) msg.rounds.push(data.previous);
+    msg.roundNotice = {
+      round: Number(data.round) || msg.rounds.length + 1,
+      limit: Number(data.round_limit) || 0,
+      reason: (data.previous && (data.previous.reason_short || data.previous.reason_text)) || '',
+      calls: (data.previous && data.previous.model_calls) || 0,
+    };
+    msg.error = '';
+    msg.errorKept = false;
+    msg._runId = data.run_id || msg._runId;
+    if (msg.execution) {
+      msg.execution.status = 'running';
+      msg.execution.round = data.round;
+      if (data.previous && data.previous.plan) msg.execution.plan = data.previous.plan;
+      if (data.previous && Array.isArray(data.previous.artifacts) && data.previous.artifacts.length) msg.execution.artifacts = data.previous.artifacts;
+    }
+    msg._streaming = true;
+    askRenderSoon();
+  }
+  if (data.type === 'budget_decision' && data.decision) {
+    // 额度到顶：这条运行没有结束，只是停在原地等你点一下。
+    // 不能把它画成失败——那会让用户以为又要从头再来一遍。
+    msg.budgetAsk = { ...data.decision, _busy: false };
+    msg.error = '';
+    msg._streaming = true;
+    if (msg.execution) msg.execution.status = 'awaiting_decision';
+    askRenderSoon();
+    askSyncRunState();
+    askRevealKick?.();
+  }
+  if (data.type === 'budget_decision_resolved' && data.decision) {
+    msg.budgetAsk = { ...data.decision, _busy: false };
+    if (msg.execution && data.decision.state === 'resolved') msg.execution.status = 'running';
+    askRenderSoon();
+  }
   if (data.type === 'error') {
     msg.error = data.message || '执行失败';
-    if (!msg.text) msg.text = '⚠ ' + msg.error;
+    // kept：成果保留类收尾（额度到顶、用户选择停下、时长用完）。它不是报错，
+    // 而是「停在这里、东西都还在」，所以别用红色吓人。
+    msg.errorKept = !!data.kept;
+    if (!msg.text) msg.text = (msg.errorKept ? '■ ' : '⚠ ') + msg.error;
     msg._streaming = false;
   }
   if (data.type === 'done' || data.type === 'run_finished') {
@@ -3943,6 +4123,52 @@ function askApplyEvent(msg, data, chatId) {
     if (!msg.text && msg.execution && msg.execution.summary) msg.text = msg.execution.summary;
     askSyncPlanDock(chatId);
     if (!msg.text && msg.error) msg.text = '⚠ ' + msg.error;
+  }
+}
+
+// 只重绘这一张决策卡：整页重绘会把滚动位置冲掉，用户刚看清「停在哪一步」就被弹走。
+function askBudgetRepaint(msg, index) {
+  const id = msg && msg.budgetAsk && msg.budgetAsk.id;
+  if (!id) return false;
+  const node = document.querySelector('.ask-budget[data-budget="' + String(id).replace(/"/g, '') + '"]');
+  if (!node) return false;
+  const holder = document.createElement('div');
+  holder.innerHTML = askBudgetAskHtml(msg, index);
+  const next = holder.firstElementChild;
+  if (!next) return false;
+  node.replaceWith(next);
+  return true;
+}
+
+// 把用户的选择送回后端：唤醒挂起的循环，额度按选择调整。
+// 这条运行的 SSE 还开着，选完之后事件会继续从同一个连接流出来。
+async function askDecideBudget(index, action) {
+  const a = askState();
+  const chat = askActive();
+  if (!chat) return;
+  const msg = (chat.messages || [])[index];
+  if (!msg || !msg.budgetAsk || msg.budgetAsk._busy) return;
+  const runId = msg._runId || (msg.execution && msg.execution.id) || '';
+  if (!runId) { toast('这条运行已经不在等待决策', true); return; }
+  msg.budgetAsk = { ...msg.budgetAsk, _busy: true };
+  askBudgetRepaint(msg, index);
+  let repainted = true;
+  try {
+    const res = await fetch('/api/agent/runs/' + encodeURIComponent(runId) + '/decision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Project-Id': askProjectId() },
+      body: JSON.stringify({ action }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error((data.detail && (data.detail.message || data.detail)) || '决策提交失败');
+    msg.budgetAsk = { ...(data.decision || msg.budgetAsk), _busy: false };
+    if (data.already) toast('这个决定已经处理过了');
+  } catch (err) {
+    msg.budgetAsk = { ...msg.budgetAsk, _busy: false };
+    toast(err.message || '决策提交失败', true);
+  } finally {
+    repainted = askBudgetRepaint(msg, index);
+    if (!repainted && a.activeId === chat.id) askRenderMessages();
   }
 }
 
@@ -5040,6 +5266,9 @@ function bindAsk(root) {
         if (!question) return;
         chat.messages.splice(index, 1);
         return askQueueReply(chat, question.text, index, (question.files || []).map((f) => f.id));
+      }
+      if (act === 'ask-budget-decide') {
+        return askDecideBudget(Number(btn.dataset.index), btn.dataset.action || 'extend');
       }
       if (act === 'ask-resume') {
         const chat = askActive();
