@@ -764,6 +764,10 @@ function askLiveStatus(msg) {
 function askGenerationSummary(chat) {
   const msg = [...((chat && chat.messages) || [])].reverse().find((m) => m.role === 'assistant');
   if (msg && msg.execution && msg.execution.status === 'awaiting_decision') {
+    const ask = msg.budgetAsk || msg.execution.decision;
+    if (ask && ask.kind === 'command_permission') {
+      return { title: ask.title || '等待命令审批', sub: '请在上方选择允许或拒绝执行该命令' };
+    }
     return { title: '等待你的决定', sub: '本轮已触达额度上限，请在上方选择继续或停止' };
   }
   const live = askLiveStatus(msg);
@@ -1897,17 +1901,19 @@ function askBudgetAskHtml(m, index) {
   if (grant.tool_calls) bits.push('工具调用上限放宽到 ' + grant.tool_calls + ' 次');
   if (grant.seconds) bits.push('时长放宽到 ' + Math.round(grant.seconds / 60) + ' 分钟');
   if (grant.total_tokens) bits.push('上下文窗口放宽到 ' + askFmtTokens(grant.total_tokens));
+  if (grant.command_prefix) bits.push('已记住命令前缀：' + grant.command_prefix);
   const chosen = (ask.options || []).find((o) => o.action === ask.chosen) || null;
   const usedBits = [];
-  if (ask.kind === 'model_calls') usedBits.push('已用 ' + (used.model_calls || 0) + ' / ' + (limits.model_calls || 0) + ' 次');
+  if (ask.kind === 'command_permission') usedBits.push('工作区命令审批');
+  else if (ask.kind === 'model_calls') usedBits.push('已用 ' + (used.model_calls || 0) + ' / ' + (limits.model_calls || 0) + ' 次');
   else if (ask.kind === 'tool_calls') usedBits.push('已用 ' + (used.tool_calls || 0) + ' / ' + (limits.tool_calls || 0) + ' 次');
   else if (ask.kind === 'rounds') usedBits.push('已自动换轮 ' + ((m.rounds || []).length + 1) + ' 轮');
   else if (ask.kind === 'deadline') usedBits.push('已跑 ' + Math.round((ask.elapsed_ms || 0) / 60000) + ' 分钟');
   else usedBits.push('单次请求 ' + askFmtTokens(used.last_request_tokens || 0) + ' / ' + askFmtTokens(limits.total_tokens || 0));
   const busy = !!ask._busy;
-  const options = open ? `<div class="ask-budget-opts">${(ask.options || []).map((o) => `<button type="button" class="ask-budget-opt${o.recommended ? ' is-primary' : ''}${o.action === 'stop' ? ' is-quiet' : ''}" data-act="ask-budget-decide" data-index="${index}" data-action="${esc(o.action)}" ${busy ? 'disabled' : ''} title="${esc(o.hint || '')}"><b>${esc(o.label || '')}</b><span>${esc(o.hint || '')}</span></button>`).join('')}</div>
-    <p class="ask-budget-foot">${busy ? '正在提交…' : '选完立刻从当前这一步接着做，不重跑、不丢已完成的产出。也可以直接点停止，按“停下保存成果”处理。'}</p>`
-    : `<p class="ask-budget-result">${state === 'stopped' ? '已停下，成果已保存：计划、已完成步骤和文件都在，随时可以继续。' : (state === 'timeout' ? '等太久没人选，已按“停下保存成果”处理。' : ('已继续' + (chosen ? '：' + esc(chosen.label) : '') + (bits.length ? '（' + esc(bits.join('；')) + '）' : '')))}</p>`;
+  const options = open ? `<div class="ask-budget-opts">${(ask.options || []).map((o) => `<button type="button" class="ask-budget-opt${o.recommended ? ' is-primary' : ''}${o.action === 'stop' || o.action === 'deny' ? ' is-quiet' : ''}" data-act="ask-budget-decide" data-index="${index}" data-action="${esc(o.action)}" ${busy ? 'disabled' : ''} title="${esc(o.hint || '')}"><b>${esc(o.label || '')}</b><span>${esc(o.hint || '')}</span></button>`).join('')}</div>
+    <p class="ask-budget-foot">${busy ? '正在提交…' : (ask.kind === 'command_permission' ? '审批后仅执行这一条命令或记住该安全前缀；拒绝不会中断整轮任务。' : '选完立刻从当前这一步接着做，不重跑、不丢已完成的产出。也可以直接点停止，按“停下保存成果”处理。')}</p>`
+    : `<p class="ask-budget-result">${state === 'denied' ? '已拒绝执行该命令，智能体将继续尝试其他方式。' : (state === 'stopped' ? '已停下，成果已保存：计划、已完成步骤和文件都在，随时可以继续。' : (state === 'timeout' ? '等太久没人选，已按“停下保存成果”处理。' : ('已继续' + (chosen ? '：' + esc(chosen.label) : '') + (bits.length ? '（' + esc(bits.join('；')) + '）' : ''))))}</p>`;
   return `<div class="ask-budget${open ? ' is-pending' : ' is-resolved'}" role="${open ? 'alert' : 'status'}" data-budget="${esc(ask.id || '')}">
     <div class="ask-budget-head"><span class="ask-budget-badge">${open ? '需要你决定' : '已决定'}</span><b>${esc(ask.title || '额度到顶')}</b><span class="ask-budget-meta">${esc(usedBits.join(' · '))}</span></div>
     ${open ? `<p class="ask-budget-msg">${esc(ask.message || '')}</p>` : ''}

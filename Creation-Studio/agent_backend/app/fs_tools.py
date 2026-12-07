@@ -564,7 +564,14 @@ def build_local_tools(project=None, session_id=None, mode=None, roots=None, publ
                          'mode': key, 'exit_code': None, 'blocked': True, 'reason': str(exc)})
             return _fail(str(exc), blocked=True)
         if key == 'workspace':
-            return _fail('工作区权限只开放受路径校验的文件工具；执行任意脚本需明确切换完全权限', blocked=True)
+            from app.harness import runtime as harness_runtime
+            ctx = harness_runtime.current.get()
+            if not perms.is_command_allowed(text):
+                if ctx is not None and hasattr(ctx, 'request_command_approval'):
+                    if not ctx.is_command_approved_once(text):
+                        raise harness_runtime.PermissionPaused(text, cwd=cwd, prefix=perms.command_prefix(text))
+                else:
+                    return _fail('工作区权限只开放受路径校验的文件工具；执行任意脚本需明确切换完全权限', blocked=True)
         workdir = str(base)
         if cwd:
             try:

@@ -3,7 +3,7 @@ import asyncio, hashlib, json
 from langchain.agents.middleware import AgentMiddleware
 from langchain_core.messages import ToolMessage
 from . import run_store, recovery, registry, identity
-from .runtime import RunStopped, BudgetPaused
+from .runtime import RunStopped, BudgetPaused, PermissionPaused
 from app.tool_policy import KEEP_HISTORY, is_cacheable, is_loop, loop_reason
 
 ALLOWED=set(registry.CAPABILITIES)
@@ -138,7 +138,18 @@ class ToolGateway(AgentMiddleware):
                 run_store.append_event(ctx.project,ctx.run_id,{'type':'tool_started','tool_call_id':cid,'tool_name':name,'arguments_hash':hashlib.sha256(json.dumps(args,sort_keys=True).encode()).hexdigest(),'risk':risk})
             try:
                 timeout=registry.tool_timeout(name,args,self.write_timeout if write else self.read_timeout)
-                result=await ctx.guarded(asyncio.wait_for(handler(request),timeout=timeout))
+                try:
+                    result=await ctx.guarded(asyncio.wait_for(handler(request),timeout=timeout))
+                except PermissionPaused as perm_exc:
+                    approval=await ctx.request_command_approval(perm_exc.command,cwd=perm_exc.cwd,prefix=perm_exc.prefix)
+                    if not approval.get('approved'):
+                        result=ToolMessage(
+                            content=json.dumps({'ok':False,'blocked':True,'error':'用户拒绝在工作区权限下执行该命令'},ensure_ascii=False),
+                            tool_call_id=cid,name=name,status='error')
+                    else:
+                        if approval.get('action')=='allow_once':
+                            ctx.approve_command_once(perm_exc.command)
+                        result=await ctx.guarded(asyncio.wait_for(handler(request),timeout=timeout))
                 content=getattr(result,'content','')
                 failed=getattr(result,'status','success')=='error'
                 if isinstance(content,str):

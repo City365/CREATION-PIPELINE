@@ -81,6 +81,57 @@ def save_settings_roots(roots):
     return workspace['roots']
 
 
+_SHELL_CHAIN = re.compile(r'[;&|`\n\r]|\$\(|>\s*>?|<')
+
+
+def command_prefix(command):
+    """提取可安全记住的命令前缀（仅单条非链式命令的首个可执行词）；含管道/分号/重定向则返回空串。"""
+    text = ' '.join(str(command or '').split())
+    if not text or _SHELL_CHAIN.search(text):
+        return ''
+    head = text.split(' ', 1)[0].strip().strip('"').strip("'").lower()
+    if not head or len(head) > 64 or not re.match(r'^[a-z0-9._:/\\-]+$', head):
+        return ''
+    return head
+
+
+def command_allowlist():
+    path = Path(os.getenv('AGENT_SETTINGS_PATH') or (AGENT_ROOT / 'data' / 'agent_settings.json'))
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return []
+    items = (data.get('workspace') or {}).get('command_allowlist')
+    if not isinstance(items, list):
+        return []
+    return [str(item).strip().lower() for item in items if str(item).strip()]
+
+
+def add_command_allowlist(prefix):
+    clean = command_prefix(prefix)
+    if not clean:
+        return command_allowlist()
+    path = Path(os.getenv('AGENT_SETTINGS_PATH') or (AGENT_ROOT / 'data' / 'agent_settings.json'))
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        data = {}
+    workspace = data.get('workspace') if isinstance(data.get('workspace'), dict) else {}
+    current = [str(item).strip().lower() for item in (workspace.get('command_allowlist') or []) if str(item).strip()]
+    if clean not in current:
+        current.append(clean)
+    workspace['command_allowlist'] = current
+    data['workspace'] = workspace
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding='utf-8')
+    return current
+
+
+def is_command_allowed(command):
+    prefix = command_prefix(command)
+    return bool(prefix) and prefix in set(command_allowlist())
+
+
 def project_dir(project, ttl=300):
     """当前项目目录：向控制器要 /api/projects，失败就退回缓存，不阻塞工具调用。"""
     if not project:
