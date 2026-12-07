@@ -13,17 +13,86 @@ run_id 下，需要细节就查 `/agent/executions/{sub_run_id}`。
 """
 import asyncio
 import json
+import os
 import time
 import uuid
+from contextlib import suppress
 
 from langchain_core.tools import tool
 
 from app import store
+from app.harness import registry, runtime
+from app.harness.budget import BudgetLedger
+from app.harness.tool_gateway import ToolGateway
+from app.tool_guard import ToolGuard
 
 MAX_DEPTH = 1
 PARALLEL_LIMIT = 6
 DEFAULT_TIMEOUT = 600
 SUMMARY_CHARS = 4000
+
+
+class SubRuntime:
+    """子智能体轻量运行时：独立预算、级联父取消、撞上限直接收尾返错给父 Agent（绝不抢弹用户决策卡）。"""
+
+    def __init__(self, project, run_id, receipt, *, parent_ctx=None, timeout=DEFAULT_TIMEOUT):
+        self.project = project
+        self.run_id = run_id
+        self.receipt = receipt
+        self.parent_ctx = parent_ctx
+        self.authorization = getattr(parent_ctx, 'authorization', None)
+        self.skill_manifest = list(getattr(parent_ctx, 'skill_manifest', []) or [])
+        self.active_skills = set(getattr(parent_ctx, 'active_skills', set()) or set())
+        self.seconds = float(timeout or DEFAULT_TIMEOUT)
+        self.deadline = time.monotonic() + self.seconds
+        self.hard_deadline = self.deadline + 30.0
+        self.reason = None
+        self.paused = False
+        self.decision = None
+        self.round = 1
+        self.round_limit = 1
+        self.budget = BudgetLedger(
+            self,
+            model_calls=int(os.getenv('WMD_SUBAGENT_MODEL_CALLS', '24')),
+            tool_calls=int(os.getenv('WMD_SUBAGENT_TOOL_CALLS', '40')),
+            output_tokens=int(os.getenv('WMD_OUTPUT_TOKENS', '72000')),
+            total_tokens=int(getattr(parent_ctx, 'context_window', 256000) or 256000),
+        )
+
+    def check(self):
+        if self.reason:
+            raise runtime.RunStopped(self.reason)
+        if time.monotonic() >= self.hard_deadline:
+            self.reason = 'deadline_exceeded'
+            raise runtime.RunStopped(self.reason)
+        if self.parent_ctx is not None:
+            try:
+                self.parent_ctx.check()
+            except runtime.RunStopped as exc:
+                self.reason = exc.reason or 'parent_stopped'
+                raise runtime.RunStopped(self.reason) from exc
+
+    async def on_budget_pause(self, pause):
+        # 子智能体在后台运行，不抢弹用户决策卡；撞上限直接返回结构化错误交由父 Agent 决策。
+        self.reason = pause.reason
+        raise runtime.RunStopped(self.reason)
+
+    async def guarded(self, awaitable):
+        task = asyncio.ensure_future(awaitable)
+        try:
+            while True:
+                self.check()
+                remaining = max(0.02, self.hard_deadline - time.monotonic())
+                done, _ = await asyncio.wait({task}, timeout=min(0.15, remaining))
+                if done:
+                    result = task.result()
+                    self.check()
+                    return result
+        finally:
+            if not task.done():
+                task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await task
 
 
 def open_run(project, parent_run_id, task, label='', model='', depth=0):
@@ -116,14 +185,30 @@ async def execute(*, project, parent_run_id, task, model, tools, system_prompt,
     # 子智能体在后台执行，不能再派子智能体，也不应向用户弹选择面板。
     usable = [item for item in tools
               if getattr(item, 'name', '') not in ('spawn_subagent', 'run_parallel_subagents', 'ask_choice')]
+    parent_ctx = runtime.current.get()
+    sub_ctx = SubRuntime(project, run_id, receipt, parent_ctx=parent_ctx, timeout=timeout)
+    if usable and all(registry.is_capable(getattr(item, 'name', '')) for item in usable):
+        middlewares = [ToolGateway(sub_ctx, usable)]
+    else:
+        middlewares = [ToolGuard(project=project, run_id=run_id)]
     started = time.monotonic()
     try:
-        graph = create_agent(model=model, tools=usable, middleware=[], system_prompt=sub_prompt)
-        result = await asyncio.wait_for(graph.ainvoke({'messages': [{'role': 'user', 'content': task}]}),
-                                        timeout=timeout)
+        sub_ctx.check()
+        graph = create_agent(model=model, tools=usable, middleware=middlewares, system_prompt=sub_prompt)
+        result = await sub_ctx.guarded(asyncio.wait_for(
+            graph.ainvoke({'messages': [{'role': 'user', 'content': task}]}),
+            timeout=timeout,
+        ))
     except asyncio.TimeoutError:
         finish_run(project, receipt, status='failed', text='', error='子任务超时（' + str(timeout) + ' 秒）')
         return {'ok': False, 'run_id': run_id, 'error': '子任务超时（' + str(timeout) + ' 秒）'}
+    except asyncio.CancelledError:
+        finish_run(project, receipt, status='cancelled', text='', error='子任务已取消')
+        raise
+    except runtime.RunStopped as exc:
+        status = 'cancelled' if 'cancel' in str(exc.reason) else 'failed'
+        finish_run(project, receipt, status=status, text='', error='子任务已停止：' + str(exc.reason))
+        return {'ok': False, 'run_id': run_id, 'error': '子任务已停止：' + str(exc.reason)}
     except Exception as exc:
         finish_run(project, receipt, status='failed', text='', error=type(exc).__name__ + ': ' + str(exc))
         return {'ok': False, 'run_id': run_id, 'error': str(exc)}

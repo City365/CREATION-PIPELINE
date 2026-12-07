@@ -133,3 +133,55 @@ def test_fs_tools_register_source_id_for_record_step_result(proj_env):
                        source_ids=[r['source_id'], e['source_id']])
     assert step_res['ok'] is True and step_res['status'] == 'completed'
 
+
+def test_subagent_mounts_tool_gateway_and_cascades_parent_cancel(tmp_path, monkeypatch):
+    import asyncio
+    from types import SimpleNamespace
+    from langchain_core.messages import AIMessage
+    from langchain_core.tools import tool as make_tool
+    from app import store, subagent
+    from app.harness import run_store, runtime
+    from app.harness.tool_gateway import ToolGateway
+
+    monkeypatch.setattr(store, 'DB', tmp_path / 'sub_guard.db')
+
+    def read_file(path: str) -> dict:
+        """stub"""
+        return {'ok': True}
+
+    rf_tool = make_tool(read_file)
+    captured = {}
+
+    class QuickGraph:
+        async def ainvoke(self, payload):
+            return {'messages': [AIMessage(content='子任务完成')]}
+
+    res = asyncio.run(subagent.execute(
+        project='p', parent_run_id='parent-1', task='查文件', model=object(),
+        tools=[rf_tool], system_prompt='你是助手',
+        create_agent=lambda **kw: (captured.update(kw), QuickGraph())[1],
+    ))
+    assert res['ok'] is True
+    assert any(isinstance(m, ToolGateway) for m in captured['middleware'])
+
+    # 父任务被取消时，子任务立即通过 SubRuntime.check() 级联中止
+    item, _ = run_store.claim('p', 's-cancel', 'req-1', 'h')
+    parent_ctx = runtime.Runtime('p', item)
+    parent_ctx.reason = 'user_cancelled'
+
+    async def run_with_cancelled_parent():
+        token = runtime.current.set(parent_ctx)
+        try:
+            return await subagent.execute(
+                project='p', parent_run_id=parent_ctx.run_id, task='耗时任务', model=object(),
+                tools=[rf_tool], system_prompt='你是助手',
+                create_agent=lambda **kw: QuickGraph(),
+            )
+        finally:
+            runtime.current.reset(token)
+
+    cancelled = asyncio.run(run_with_cancelled_parent())
+    assert cancelled['ok'] is False and 'user_cancelled' in cancelled['error']
+    assert store.get_run('p', cancelled['run_id'])['status'] == 'cancelled'
+
+
