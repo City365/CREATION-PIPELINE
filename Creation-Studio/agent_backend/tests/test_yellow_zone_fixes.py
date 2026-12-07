@@ -137,3 +137,51 @@ def test_upstream_400_overflow_auto_compacts_and_retries_once(tmp_path, monkeypa
     assert run['status'] == 'succeeded'
     assert run['execution']['context']['overflow_auto_compacted'] is True
 
+
+def test_gate_lock_emits_single_decision_card_under_concurrent_budget_hit(ctx):
+    @tool
+    def read_file(path: str) -> dict:
+        """Read file stub."""
+        return {'ok': True, 'path': path}
+
+    ctx.budget.limits['tool_calls'] = 1
+    ctx.round = 1
+    ctx.round_limit = 1
+    gateway = ToolGateway(ctx, [read_file])
+    emitted_cards = []
+    orig_emit = ctx.emit
+
+    def spy_emit(ev):
+        if ev.get('type') == 'budget_decision':
+            emitted_cards.append(ev)
+        orig_emit(ev)
+
+    ctx.emit = spy_emit
+
+    async def handler(req):
+        await asyncio.sleep(0.05)
+        return ToolMessage(content='{"ok": true}', tool_call_id=req.tool_call['id'], name='read_file')
+
+    async def run():
+        reqs = [
+            SimpleNamespace(tool_call={'name': 'read_file', 'args': {'path': f'f{i}.md'}, 'id': f'c{i}'}, tool=read_file)
+            for i in range(3)
+        ]
+        tasks = [asyncio.create_task(gateway.awrap_tool_call(r, handler)) for r in reqs]
+        for _ in range(80):
+            await asyncio.sleep(0.02)
+            if ctx.paused:
+                break
+        assert ctx.paused is True
+        assert len(emitted_cards) == 1, f'并发撞额度只能发 1 张决策卡，实际 {len(emitted_cards)}'
+        # 用户选择放宽：注意这里 tool_calls 到顶且 round_limit==1 会问 rounds 或 tool_calls；
+        # 无论哪种，把 tool_calls 直接放大并决断 extend，验证另外两路继续走完且不再重复弹卡
+        ctx.budget.limits['tool_calls'] = 10
+        ctx.decide('extend')
+        return await asyncio.gather(*tasks, return_exceptions=True)
+
+    outcomes = asyncio.run(run())
+    assert len(emitted_cards) == 1
+    assert any(isinstance(o, ToolMessage) for o in outcomes)
+
+
