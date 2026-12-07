@@ -13,7 +13,7 @@
 import json
 
 from app.app_packs import current as current_pack
-from app.app_packs.framework import IDENTITY as FW_IDENTITY, SUPPLEMENT as FW_SUPPLEMENT
+from app.app_packs.framework import IDENTITY as FW_IDENTITY, SUPPLEMENT as FW_SUPPLEMENT, OUTPUT as FW_OUTPUT
 
 FRAMEWORK = 'framework'
 APPLICATION = 'application'
@@ -56,6 +56,8 @@ def segments(pack, topic='', skill='', project_hint='', resource_hint='',
         add('policy.' + policy.id, APPLICATION, policy.text, enabled=bool(policy.enabled))
     # ③ 执行中追加：通用机制
     add('framework.supplement', FRAMEWORK, FW_SUPPLEMENT)
+    # ③b 长交付分份落盘：通用机制（输出上限按步生效，不靠单条消息写完整本）
+    add('framework.output', FRAMEWORK, FW_OUTPUT)
 
     # ④ 技能选择：单选沿用原文，多选明确「按写入顺序全部生效」
     skill_rules = ('为技能任务调用 create_task_plan 建立计划，逐步使用 record_step_result 记录实际产出与来源，完成后总结；不输出内部思维链。'
@@ -117,10 +119,11 @@ def segments(pack, topic='', skill='', project_hint='', resource_hint='',
             text += '允许操作的根目录：' + '、'.join(str(item) for item in roots[:8]) + '。'
         text += ('高危命令（格式化、分区、关机、删系统目录、编码载荷、账户后门等）在所有档位都被系统强制阻断，'
                  '不要尝试用拼接、编码或换个写法绕过；被阻断时如实说明。')
-        text += ('用户让你移动、复制、改名、删除、按路径读写文件，或执行命令时，先调用 read_permission 确认档位与根目录，'
-                 '再直接调用 list_dir/read_file/write_file/make_dir/move_file/copy_file/delete_file/run_command 真的执行并回报绝对路径。'
+        text += ('用户让你移动、复制、改名、删除、按路径读写或局部编辑文件，或执行命令时，上述档位与根目录已是最新权限信息，无需额外查询 read_permission；'
+                 '直接调用 list_dir/read_file/edit_file/write_file/make_dir/move_file/copy_file/delete_file/run_command 真的执行并回报绝对路径'
+                 '（修改已有文件的局部片段优先用 edit_file，读大文件可用 start_line/end_line 按行读取）。'
                  '不要把自己的活推回给用户去命令行里做；只有档位确实拒绝时才说明原因，并建议把输入框权限切到更高一档。'
-                 '写文件或移动前如果目标已存在，工具会自动备份，照常执行并在回复里提到备份位置。')
+                 '写文件、编辑或移动前如果目标已存在，工具会自动备份，照常执行并在回复里提到备份位置。')
         text += ('\n【交付方式】要交给用户的文件，必须让它出现在对话里：内容由你直接编写的用 create_workspace_artifact；'
                  '由脚本、命令或分片拼装生成、内容不经过你工具参数的文件，落盘后用 publish_artifact 传磁盘绝对路径挂出来。'
                  '只写进磁盘、只在回复里说“已保存到某路径”不算交付，用户看不到文件卡片。')

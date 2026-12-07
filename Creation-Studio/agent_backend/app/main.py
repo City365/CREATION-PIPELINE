@@ -182,6 +182,8 @@ async def project_id(x_project_id: str = Header(...),authorization:str|None=Head
     identity.current.set(await identity.authorize(x_project_id,authorization))
     return x_project_id
 from fastapi import Depends
+from app.oneclick_sql import router_for as oneclick_router_for
+app.include_router(oneclick_router_for(project_id))
 class Conversation(BaseModel):
     id:str=Field(min_length=1,max_length=100)
     title:str=Field(max_length=200)
@@ -267,7 +269,7 @@ async def chat(req:ChatRequest,project=Depends(project_id),authorization:str|Non
 async def execute_chat(req, project, authorization, picks):
     if runtime.enabled(project):
         if not store.get_session(project,req.session_id):raise HTTPException(404,'会话不存在，请重新创建')
-        try:return await runtime.execute(req,project,lambda: _chat(req,project,authorization,picks))
+        try:return await runtime.execute(req,project,lambda round_req: _chat(round_req,project,authorization,picks))
         except BaseException:
             locks.discard((project,req.session_id));raise
     if run_store.busy(project,req.session_id):raise HTTPException(409,'会话仍有运行中的任务')
@@ -328,7 +330,11 @@ async def _chat(req,project,authorization,picks=None):
         history,context_meta=harness_context.trim_to_budget(history,req.text,cfg.get('model'))
         history.append({'role':'user','content':req.text})
     now=int(time.time()*1000)
-    c['messages'].append({'id':str(uuid.uuid4()),'role':'user','text':req.text,'time':now,'resource_context':summary,'files':[{k:a[k] for k in ('id','name','suffix','size','status')} for a in attachments]})
+    # 换轮续跑时自动写入的那条 <auto_round> 消息打个标记：它是系统排的，不是用户打的字。
+    auto_round=int(getattr(ctx,'round',1) or 1) if (ctx and str(req.text or '').startswith('<auto_round>')) else 0
+    c['messages'].append({'id':str(uuid.uuid4()),'role':'user','text':req.text,'time':now,'resource_context':summary,
+                          **({'auto_round':auto_round} if auto_round else {}),
+                          'files':[{k:a[k] for k in ('id','name','suffix','size','status')} for a in attachments]})
     c['updated']=now
     if len(c['messages'])==1:c['title']=req.text[:40]
     store.save(project,c)
@@ -378,7 +384,14 @@ async def _chat(req,project,authorization,picks=None):
             receipt['plan']=deepcopy(checkpoint['plan']);receipt['artifacts']=deepcopy(checkpoint.get('artifacts',[]))
             sources.update(deepcopy(checkpoint.get('sources',{})))
             receipt['parent_run_id']=req.parent_run_id
-    receipt['plan_required']=bool(picks or checkpoint)
+        elif getattr(ctx,'carry_plan',None):
+            # 换轮续跑：计划与产出原样接过来，模型在上面继续，不重建、不重跑。
+            from copy import deepcopy
+            receipt['plan']=deepcopy(ctx.carry_plan)
+            receipt['artifacts']=deepcopy(ctx.carry_artifacts or [])
+            receipt['round']=int(getattr(ctx,'round',1) or 1)
+            receipt['rounds']=list(getattr(ctx,'rounds',[]) or [])
+    receipt['plan_required']=bool(picks or checkpoint or (ctx and getattr(ctx,'carry_plan',None)))
     # 技能目录：模型常驻可见「本会话有哪些技能」，正文仍按需用 read_analysis_guidance 读。
     # 之前只有用户先选技能，模型才看得见那一个；自定义技能名甚至不进工具描述。
     from app.skills import catalog as skill_catalog_of
@@ -396,6 +409,9 @@ async def _chat(req,project,authorization,picks=None):
     # 本产品不再绑定数据集/策略包（那套来自业务分析项目，已移除）。
     summary_prompt='本轮未绑定外部数据资源；项目风格、附件和对话历史是本地材料；外部资料需通过联网工具实际检索并引用来源。'
     if checkpoint:summary_prompt+='恢复例外：沿用已有计划，禁止重建计划或重复已完成步骤与交付文件，只继续未完成部分；本轮恢复仅允许读取和记录步骤，不允许新文件写入。已有任务状态：'+json.dumps({'plan':receipt['plan'],'artifacts':receipt['artifacts']},ensure_ascii=False)
+    elif getattr(ctx,'carry_plan',None):
+        # 这是「换轮」，不是「恢复」：可以照常写文件，只是不许把已完成的步骤再做一遍。
+        summary_prompt+='换轮续跑：这是同一条任务的第 '+str(int(getattr(ctx,'round',1) or 1))+' 轮。沿用会话里已有的计划与已落盘文件，先从第一个未完成的步骤接着做，禁止重建计划、禁止重写已完成的文件；补齐后继续推进剩下的步骤。已有任务状态：'+json.dumps({'plan':receipt['plan'],'artifacts':receipt['artifacts']},ensure_ascii=False)
     if req.skill_id:
         available=skill_snapshot if skill_snapshot is not None else plugins(project,'skill')
         if not any(item.get('id')==req.skill_id and item.get('enabled',True) for item in available):
@@ -430,9 +446,10 @@ async def _chat(req,project,authorization,picks=None):
     skill_text,skill_used=skill_materials(project,picks,skill_snapshot)
     # 子智能体：只挂一层。子 run 有自己的 run_id 和事件流，父回执里只留一条引用。
     if tools_ok:
+        sub_model_factory=(lambda: create_chat_model(req.model_id,req.reasoning_effort)) if (req.model_id or req.reasoning_effort) else create_chat_model
         tools += subagent.build_tools(project=project,parent_run_id=run_id,model=model,tools=tools,
                                       system_prompt=base_prompt,depth=0,create_agent=create_agent,
-                                      model_factory=create_chat_model)
+                                      model_factory=sub_model_factory)
     receipt['context']={**(receipt.get('context') or {}),'report':context_report.build(
         history,tools,base_prompt,skill_text,_window,
         tool_count=len(tools),skill_count=skill_used,tool_names=[getattr(tool,'name','') for tool in tools])}
@@ -586,6 +603,10 @@ async def _chat(req,project,authorization,picks=None):
                     except Exception:return False
                 receipt.update(validate_completion(receipt,answer,artifact_check))
             completed=True
+        except runtime.Rollover:
+            # 额度到头但任务没完：换轮接着做，不是结束。交给 runtime 的开下一轮逻辑。
+            receipt['rolled_over']=True
+            raise
         except asyncio.CancelledError:
             receipt['status']='cancelled'
             raise
@@ -593,7 +614,27 @@ async def _chat(req,project,authorization,picks=None):
             import logging
             logging.getLogger(__name__).error('Model request failed: %s: %s',type(exc).__name__,str(exc)[:300])
             status=getattr(exc,'status_code',None)
-            if isinstance(exc,runtime.RunStopped):failure='任务已停止：'+exc.reason
+            if isinstance(exc,runtime.RunStopped):
+                # 撞的是失控保护，不是「预算」：说清是哪一个、已经产出什么、怎么继续。
+                limits=(ctx.budget.limits if ctx else {})
+                reason=str(exc.reason)
+                if reason in ('user_stopped_at_decision','decision_timeout'):
+                    # 用户在决策卡上选了「停下保存」/没人作答超时：成果照收，不算失败。
+                    receipt['status']='partial'
+                texts={
+                    'model_calls_exceeded':('本轮的模型调用次数用完了（'+str(limits.get('model_calls','?'))+' 次）。'
+                                            '已写好的文件、已完成的步骤都在，说“继续”就接着往下做，不用重跑。'),
+                    'tool_calls_exceeded':('本轮的工具调用次数用完了（'+str(limits.get('tool_calls','?'))+' 次）。'
+                                           '已完成的产出都在，说“继续”接着做。'),
+                    'total_tokens_exceeded':('单次请求的上下文超出了模型窗口（'+str(limits.get('total_tokens','?'))+' tokens）。'
+                                             '用 /compact 压缩历史，或新建会话后继续；已写的文件不会丢。'),
+                    'repeated_tool_calls_exceeded':'同一个工具用同样的参数连调了 3 次，已停手；换个做法，或说“继续”让我调整方案。',
+                    'deadline_exceeded':'本轮的时长用完了。已完成的产出都在，说“继续”接着做。',
+                    'user_stopped_at_decision':'已按你的选择停下：计划、已完成的步骤和已落盘的文件都保留，随时可以从这一步继续。',
+                    'decision_timeout':'等待你的决定超时了，已按“保存成果停下”处理；产出都在，说“继续”接着做。',
+                    'context_budget_exceeded':'上下文体积超出预算，先把历史压缩一下再继续；已写的文件不会丢。',
+                }
+                failure=texts.get(reason,'本轮已停止（'+reason+'）。已完成的产出都在，说“继续”接着做。')
             elif 'GraphRecursionError' in type(exc).__name__:
                 failure=('本轮执行步数达到上限（'+str(ask_rounds(req))+' 步）；已跑完的工具结果和图片都已保留，'
                          '继续时直接说“继续”，从已有结果接着做，不要整轮重跑。')
@@ -602,6 +643,13 @@ async def _chat(req,project,authorization,picks=None):
             elif 'Timeout' in type(exc).__name__:
                 seconds=getattr(ctx,'model_timeout',None) if ctx else None
                 failure='模型单次响应超时'+('（'+str(int(seconds))+'秒）' if seconds else '')+'；已保留步骤记录与来源，尚未完成的交付不能视为成功。'
+            elif ctx and ctx.budget.output_limited and isinstance(exc,ValueError) and 'empty response' in str(exc):
+                # 和 DSH 的 max-tokens 步等价：这一步把单次输出额度写满了（推理 token 也计入），
+                # 正文没来得及落地，但任务没死——已完成的步骤、已落盘的文件、来源记录都在。
+                failure=('这一步的输出额度写满了（单次上限 '+str(ctx.budget.per_request_output())+' tokens，含推理），'
+                         '正文还没来得及输出。已完成的内容与文件都保留，说“继续”就接着写，不用重跑。')
+                receipt['status']='partial'
+                receipt['output_limited']=True
             elif isinstance(exc,ValueError) and 'empty response' in str(exc):
                 units=harness_context.estimate(history);budget=harness_context.input_budget(cfg.get('model'))
                 failure=('本轮模型没有返回任何内容。最常见的原因是历史过长把上下文撑爆'
@@ -621,7 +669,8 @@ async def _chat(req,project,authorization,picks=None):
                 else:
                     failure='上游拒绝请求（400）'+(('：'+reason) if reason else '')+'；请检查渠道地区限制、模型名或参数后重试。'
             else:failure='模型请求失败：'+type(exc).__name__+(' / HTTP '+str(status) if status else '')+'，请检查渠道或切换模型后重试。'
-            receipt['status']='failed';receipt['error']=failure
+            if receipt['status']!='partial':receipt['status']='failed'
+            receipt['error']=failure
             trajectory('assistant',failure,kind='error',tool_calls=[])
             while pending:yield event(pending.popleft())
             yield event({'type':'error','message':failure})
@@ -651,7 +700,7 @@ async def _chat(req,project,authorization,picks=None):
                 if s['status']=='running':s['status']='blocked';s['output']=s.get('output') or ('执行失败，未取得本步产出' if failure else '执行中断，未取得本步产出')
             if receipt['status']=='cancelled':trajectory('assistant','用户停止生成，任务未继续执行',kind='cancelled',tool_calls=[])
             if ctx:ctx.receipt_status(receipt)
-            c['messages'].append({'id':str(uuid.uuid4()),'role':'assistant','media':media_files,'text':answer+('\n\n[生成已中断]' if answer and not completed else '') or ('[回复失败] '+failure if failure else '[生成已停止]'),'time':receipt['finished_at'],'skill':skill_names,'execution':receipt})
+            c['messages'].append({'id':str(uuid.uuid4()),'role':'assistant','media':media_files,'text':answer+('\n\n[生成已中断]' if answer and not completed else '') or ('[回复失败] '+failure if failure else ('（本轮额度用尽，已自动接续到下一轮）' if receipt.get('rolled_over') else '[生成已停止]')),'time':receipt['finished_at'],'skill':skill_names,'execution':receipt})
             c['updated']=receipt['finished_at']
             # 事件流自检：重放出来的结构与内存里的 receipt 必须逐字段相等。
             # 这一步是 P0-B 的验收依据——相等才说明事件流已经能表达整个 run，
@@ -667,7 +716,7 @@ async def _chat(req,project,authorization,picks=None):
     # ---- 把生产端和连接端解耦：前端断开只是停止“读”，任务本身继续跑完 ----
     key=(project,req.session_id)
     prune_runs()
-    state={'run_id':run_id,'started_at':tick(),'finished':False,'task':None}
+    state={'run_id':run_id,'started_at':tick(),'finished':False,'task':None,'rollover':None}
     LIVE_RUNS[key]=state
     RUN_EVENTS[run_id]=[]
     events_buffer=RUN_EVENTS[run_id]
@@ -681,6 +730,9 @@ async def _chat(req,project,authorization,picks=None):
                 except Exception:continue
                 payload={**payload,'run_id':run_id,'sequence':len(events_buffer)+1}
                 events_buffer.append(payload)
+        except runtime.Rollover as exc:
+            # 额度到头要换轮：这不是失败，别包成「后台任务异常」。交给 runtime 去开下一轮。
+            state['rollover']=exc
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -710,6 +762,8 @@ async def _chat(req,project,authorization,picks=None):
                 cursor+=1
             if state['finished'] and cursor>=len(events_buffer):break
             await asyncio.sleep(0.05)
+        # 换轮信号从这里冒出去：runtime 接住后关掉这一轮、开下一轮。
+        if state.get('rollover') is not None:raise state['rollover']
     return StreamingResponse(sse(),media_type='text/event-stream',headers={'Cache-Control':'no-cache','X-Accel-Buffering':'no','X-Agent-Run-Id':run_id})
 
 class SupplementRequest(BaseModel):
@@ -1075,3 +1129,28 @@ async def resume_run(run_id:str,body:ResumeRequest,project=Depends(project_id),a
     if not request:raise HTTPException(409,'原运行没有恢复参数')
     request={**request,'client_request_id':body.client_request_id,'parent_run_id':run_id}
     return await chat(ChatRequest(**request),project,authorization)
+
+
+class DecisionRequest(BaseModel):
+    action:str=Field(default='extend',min_length=1,max_length=32)
+    note:str|None=Field(default=None,max_length=200)
+
+@app.post('/agent/runs/{run_id}/decision')
+async def run_decision(run_id:str,body:DecisionRequest,project=Depends(project_id)):
+    """额度到顶之后的用户决策：继续（翻倍）/ 放开 / 停下保存。
+
+    这条接口本身只做三件事：改额度、唤醒挂起的循环、把改动后的额度回给前端。
+    它的存在就是为了不出现「循环被掐掉、一堆东西丢失」——运行还挂在内存里，
+    消息历史、工具结果、计划、已落盘文件一样没动，决策一到就从原处接着走。
+    """
+    ctx=runtime.ACTIVE.get((project,run_id))
+    if ctx is None:
+        item=run_store.get(project,run_id)
+        state=((item or {}).get('decision') or {}).get('state')
+        if item and state not in (None,'pending'):
+            return {'ok':True,'already':True,'decision':item.get('decision'),'status':item.get('status')}
+        raise HTTPException(409,'这条运行没有在等待决策（可能已经结束，或这个决定已经处理过了）')
+    result=ctx.decide(body.action,body.note)
+    if result is None:
+        raise HTTPException(409,'这条运行没有在等待决策（可能已经结束，或这个决定已经处理过了）')
+    return {'ok':True,'decision':result,'limits':dict(ctx.budget.limits),'status':result.get('state')}

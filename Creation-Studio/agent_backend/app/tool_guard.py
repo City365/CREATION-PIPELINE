@@ -26,7 +26,7 @@ from app.tool_policy import CACHEABLE, LOOP_LIMIT, POLL, WRITE_RISKS, is_loop, l
 MAX_OUTPUT = 24000
 # 分类与循环判定统一放在 tool_policy：harness 的 ToolGateway 用同一份，避免两条路行为不一致
 MAX_REPEAT = LOOP_LIMIT
-WRITE_LIKE = CACHEABLE | {'write_file', 'make_dir', 'move_file', 'copy_file', 'delete_file', 'run_command'}
+WRITE_LIKE = CACHEABLE | {'edit_file', 'write_file', 'make_dir', 'move_file', 'copy_file', 'delete_file', 'run_command'}
 
 
 def _fingerprint(name, args):

@@ -112,10 +112,10 @@ async def execute(*, project, parent_run_id, task, model, tools, system_prompt,
     run_id, receipt = open_run(project, parent_run_id, task, label=label, depth=depth,
                                model=getattr(model, 'model_name', '') or getattr(model, 'model', ''))
     sub_prompt = _prompt(system_prompt, task, depth)
-    # 不管调用方传了什么，子 run 里一律拿掉 spawn_subagent：递归只能由
-    # build_tools 的 depth 控制，不能靠调用方自觉。
+    # 不管调用方传了什么，子 run 里一律拿掉递归派发与面向用户的交互面板工具：
+    # 子智能体在后台执行，不能再派子智能体，也不应向用户弹选择面板。
     usable = [item for item in tools
-              if getattr(item, 'name', '') not in ('spawn_subagent', 'run_parallel_subagents')]
+              if getattr(item, 'name', '') not in ('spawn_subagent', 'run_parallel_subagents', 'ask_choice')]
     started = time.monotonic()
     try:
         graph = create_agent(model=model, tools=usable, middleware=[], system_prompt=sub_prompt)
@@ -137,12 +137,28 @@ async def execute(*, project, parent_run_id, task, model, tools, system_prompt,
             'note': '子任务的完整轨迹在 /agent/executions/' + run_id + '，这里只给结论。'}
 
 
+def _strip_ui_policies(base):
+    """子智能体只向父智能体回报纯文本结论，去掉父提示词里的 GenUI 与 ask_choice 面板指令，避免指令打架。"""
+    text = str(base or '')
+    if not text:
+        return ''
+    try:
+        from app.app_packs import creation_studio as cs
+        for block in (getattr(cs, 'GENUI', ''), getattr(cs, 'ASK_CHOICE', '')):
+            if block and block in text:
+                text = text.replace(block, '')
+    except Exception:
+        pass
+    return text
+
+
 def _prompt(base, task, depth):
-    extra = ('\n【子任务】你是一个独立子智能体，只负责下面这一件事，完成后直接给出可用的结果，不要向用户提问。'
+    cleaned = _strip_ui_policies(base)
+    extra = ('\n【子任务】你是一个独立子智能体，只负责下面这一件事，完成后直接给出可用的纯文本结果，不要向用户提问，不要输出交互组件标签。'
              '\n不要重新规划父任务，也不要处理这件事之外的内容。')
     if depth + 1 >= MAX_DEPTH:
         extra += '\n你不能再派出子智能体，需要拆分的部分自己顺序完成。'
-    return (base or '') + extra
+    return cleaned + extra
 
 
 def build_tools(*, project, parent_run_id, model, tools, system_prompt, depth=0,
@@ -150,7 +166,7 @@ def build_tools(*, project, parent_run_id, model, tools, system_prompt, depth=0,
     """生成 spawn_subagent / run_parallel_subagents；到深度上限时返回空列表。"""
     if depth >= MAX_DEPTH:
         return []
-    usable = [item for item in tools if item.name not in ('spawn_subagent', 'run_parallel_subagents')]
+    usable = [item for item in tools if item.name not in ('spawn_subagent', 'run_parallel_subagents', 'ask_choice')]
 
     def fresh_model():
         # 并行时每个子 run 要自己的模型实例：同一个实例被多个协程同时用，

@@ -12,7 +12,7 @@ from pathlib import Path
 from langchain_core.tools import tool
 from fastapi import HTTPException
 
-from app import permissions as perms, project_files
+from app import permissions as perms, project_files, workspace_catalog
 
 MAX_TEXT_CHARS = 300000
 MAX_READ_BYTES = 2000000
@@ -87,7 +87,7 @@ def build_local_tools(project=None, session_id=None, mode=None, roots=None, publ
 
     @tool
     def read_permission() -> dict:
-        """读取当前权限档位和可用的工作目录。做任何文件或命令操作前先调用它，确认能写到哪些目录、能不能执行命令。"""
+        """读取当前权限档位、可用根目录与高危命令阻断清单。仅在不确定当前目录范围或权限变更时按需调用，普通文件操作无需前置调用。"""
         return {'ok': True, 'mode': key, 'label': perms.MODES[key]['label'],
                 'can_write': perms.MODES[key]['write'], 'can_run': perms.MODES[key]['run'] and key != 'workspace',
                 'hint': perms.MODES[key]['hint'],
@@ -133,9 +133,38 @@ def build_local_tools(project=None, session_id=None, mode=None, roots=None, publ
         return {'ok': True, 'path': str(target), 'count': len(items), 'items': items,
                 'truncated': truncated or len(items) >= MAX_LIST_ENTRIES}
 
+    def _persist_text(target, body, append=False):
+        backup = ''
+        if project and target.is_relative_to(frozen_root) and (frozen_root / '.workspace/catalog.sqlite').is_file():
+            relative = target.relative_to(frozen_root).as_posix()
+            if append and target.exists():
+                previous = target.read_text(encoding='utf-8')
+                body = previous + body
+            workspace_catalog.write_document(project, frozen_root, relative, body, actor='agent')
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            if project and target.is_relative_to(frozen_root):
+                backup = project_files.before_write(project, target) or ''
+            if target.exists() and not backup:
+                backup = perms.park(target, root=(frozen_root / project_files.AGENT_FOLDER / '.回收站') if project else None)
+            with target.open('a' if append else 'w', encoding='utf-8', newline='') as handle:
+                handle.write(body)
+        return backup
+
+    def _register_written(target, result):
+        if project and session_id and target.suffix.lower() in (__import__('app.workspace', fromlist=['EXTENSIONS']).EXTENSIONS):
+            try:
+                item = project_files.register_existing(project, session_id, target, origin='work')
+                result['file_id'] = item['id']
+                if publish:
+                    publish({'type': 'workspace_file', 'file': {k: v for k, v in item.items() if k != 'text'}})
+            except Exception as exc:
+                result['registration_error'] = str(exc)
+        return result
+
     @tool
-    def read_file(path: str, start: int = 0, limit: int = 6000) -> dict:
-        """按绝对路径读取文本文件（文本、代码、json、csv、md 等），可分页。二进制文件只返回元数据。"""
+    def read_file(path: str, start: int = 0, limit: int = 6000, start_line: int = 0, end_line: int = 0) -> dict:
+        """按绝对路径读取文本文件（文本、代码、json、csv、md 等），支持按字符偏移（start/limit）或按行号区间（start_line/end_line，从 1 开始、含首尾）分页。二进制文件只返回元数据。"""
         try:
             target = resolve(path)
         except PermissionError as exc:
@@ -154,13 +183,77 @@ def build_local_tools(project=None, session_id=None, mode=None, roots=None, publ
             return {'ok': False, 'path': str(target), 'name': target.name, 'bytes': size,
                     'error': '这是二进制文件，不能按文本读；图片用 describe_image，视频用 probe_video / extract_frames'}
         text = _decode(data)
+        lines = text.splitlines(keepends=True)
+        total_lines = len(lines)
+        if int(start_line or 0) > 0 or int(end_line or 0) > 0:
+            s_line = max(1, int(start_line or 1))
+            e_line = int(end_line or 0)
+            if e_line <= 0:
+                e_line = min(total_lines, s_line + 199)
+            else:
+                e_line = min(total_lines, max(s_line, e_line))
+            selected = lines[s_line - 1:e_line] if total_lines and s_line <= total_lines else []
+            size_limit = max(200, min(24000, int(limit or 12000)))
+            chunk = ''.join(selected)
+            line_clipped = False
+            if len(chunk) > size_limit:
+                chunk = chunk[:size_limit]
+                line_clipped = True
+            actual_end = s_line + len(selected) - 1 if selected else s_line - 1
+            return {'ok': True, 'path': str(target), 'name': target.name, 'bytes': size,
+                    'characters': len(text), 'total_lines': total_lines,
+                    'start_line': s_line, 'end_line': actual_end,
+                    'content': chunk,
+                    'next_line': (actual_end + 1) if actual_end < total_lines else None,
+                    'truncated': size > MAX_READ_BYTES or line_clipped}
         offset = max(0, int(start or 0))
         size_limit = max(200, min(12000, int(limit or 6000)))
         chunk = text[offset:offset + size_limit]
         return {'ok': True, 'path': str(target), 'name': target.name, 'bytes': size,
-                'characters': len(text), 'content': chunk, 'start': offset,
+                'characters': len(text), 'total_lines': total_lines, 'content': chunk, 'start': offset,
                 'next_start': offset + len(chunk) if offset + len(chunk) < len(text) else None,
                 'truncated': size > MAX_READ_BYTES}
+
+    @tool
+    def edit_file(path: str, target: str, replacement: str, replace_all: bool = False) -> dict:
+        """精确局部编辑已有文本文件：把文件中与 target 完全一致的片段替换为 replacement，不必重写整份文件。默认要求 target 在文件中唯一匹配，避免改错位置；传 replace_all=True 时替换全部匹配项。修改前会自动备份旧文件。"""
+        if not perms.MODES[key]['write']:
+            return _denied_write(key)
+        try:
+            file_target = resolve(path)
+        except PermissionError as exc:
+            return _fail(str(exc))
+        if not file_target.exists():
+            return _fail('文件不存在：' + str(file_target))
+        if file_target.is_dir():
+            return _fail('目标是目录，不能编辑：' + str(file_target))
+        if not isinstance(target, str) or not target:
+            return _fail('target 不能为空')
+        size = file_target.stat().st_size
+        if size > MAX_READ_BYTES:
+            return _fail('文件过大（超过 2 MB），请拆分后再编辑')
+        try:
+            data = file_target.read_bytes()
+        except OSError as exc:
+            return _fail('读取失败：' + str(exc))
+        if _looks_binary(data):
+            return _fail('这是二进制文件，不能使用 edit_file')
+        text = _decode(data)
+        matches = text.count(target)
+        if matches == 0:
+            return _fail('未在文件中找到完全匹配的 target 片段，请先用 read_file 核对原文（含空格与换行）')
+        if matches > 1 and not replace_all:
+            return _fail('文件中出现 ' + str(matches) + ' 处相同的 target 片段；请扩大 target 上下文使其唯一，或传 replace_all=True 全部替换')
+        new_body = text.replace(target, str(replacement or '')) if replace_all else text.replace(target, str(replacement or ''), 1)
+        if len(new_body) > MAX_TEXT_CHARS:
+            return _fail('替换后内容太长（上限 30 万字符），请拆分后分批编辑')
+        try:
+            backup = _persist_text(file_target, new_body, append=False)
+        except (OSError, HTTPException) as exc:
+            return _fail('写入失败：' + str(exc))
+        result = {'ok': True, **perms.public(file_target), 'bytes': file_target.stat().st_size,
+                  'replacements': matches if replace_all else 1, 'backup': backup}
+        return _register_written(file_target, result)
 
     @tool
     def write_file(path: str, content: str, mode: str = 'overwrite') -> dict:
@@ -182,24 +275,12 @@ def build_local_tools(project=None, session_id=None, mode=None, roots=None, publ
         if target.exists() and target.is_dir():
             return _fail('目标是目录，请给出文件名：' + str(target))
         try:
-            target.parent.mkdir(parents=True, exist_ok=True)
-            backup = ''
-            if project and (target==frozen_root or frozen_root in target.parents):backup=project_files.before_write(project,target) or ''
-            if target.exists() and not backup:backup = perms.park(target, root=(frozen_root/project_files.AGENT_FOLDER/'.回收站') if project else None)
-            with target.open('a' if str(mode).lower() == 'append' else 'w', encoding='utf-8', newline='') as handle:
-                handle.write(body)
-        except OSError as exc:
+            backup = _persist_text(target, body, append=(str(mode).lower() == 'append'))
+        except (OSError, HTTPException) as exc:
             return _fail('写入失败：' + str(exc))
         result = {'ok': True, **perms.public(target), 'bytes': target.stat().st_size,
                   'appended': str(mode).lower() == 'append', 'backup': backup}
-        if project and session_id and target.suffix.lower() in (__import__('app.workspace',fromlist=['EXTENSIONS']).EXTENSIONS):
-            try:
-                item = project_files.register_existing(project,session_id,target,origin='work')
-                result['file_id'] = item['id']
-                if publish:publish({'type':'workspace_file','file':{k:v for k,v in item.items() if k!='text'}})
-            except Exception as exc:
-                result['registration_error'] = str(exc)
-        return result
+        return _register_written(target, result)
 
     @tool
     def make_dir(path: str) -> dict:
@@ -361,7 +442,7 @@ def build_local_tools(project=None, session_id=None, mode=None, roots=None, publ
                      'timed_out': timed_out, 'blocked': False})
         return payload
 
-    tools = [read_permission, list_dir, read_file, write_file, make_dir, move_file, copy_file, delete_file, run_command]
+    tools = [read_permission, list_dir, read_file, edit_file, write_file, make_dir, move_file, copy_file, delete_file, run_command]
 
     if publish is not None and receipt is not None:
         @tool

@@ -25,7 +25,9 @@ GENUI_TAG = re.compile(
     r'<(?:box|row|col|stack|grid|grid-item|panel|card|text|image|asyncimage|asyncimagegroup|'
     r'divider|button|input|textarea|radio-group|checkbox-group|radio|option|tag|link)\b',
     re.I)
-INTERRUPTED_STATUS = {'cancelled', 'failed', 'interrupted', 'blocked', 'budget_exceeded', 'partial'}
+# partial 不进截断集合：完成正文但漏记步骤、单次输出写满(output_limited)或正常换轮(rolled_over)
+# 都是有效成果，直接截成 500 字并标「生成失败」会导致下一轮失忆；长文本由 fold_text 统一折叠。
+INTERRUPTED_STATUS = {'cancelled', 'failed', 'interrupted', 'blocked', 'budget_exceeded'}
 
 
 def estimate(value):
