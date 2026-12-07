@@ -101,3 +101,35 @@ def test_delete_file_protects_catalog_managed_docs_and_system_dirs(proj_env, mon
     # 非托管临时文件照常可删并进回收站
     res_tmp = _invoke(tools, 'delete_file', path=str(unmanaged))
     assert res_tmp['ok'] is True and not unmanaged.exists() and Path(res_tmp['backup']).exists()
+
+
+def test_fs_tools_register_source_id_for_record_step_result(proj_env):
+    from app.task_tools import build_task_tools
+
+    project, _, _ = proj_env
+    doc = project / 'ep1.md'
+    doc.write_text('第1集剧本：雨夜重逢\n', encoding='utf-8')
+
+    receipt = {'steps': [], 'plan': None, 'artifacts': []}
+    sources = {}
+    task_tools = {t.name: t for t in build_task_tools(receipt, '检查剧本', lambda e: None, sources)}
+    fs_tools = {t.name: t for t in build_local_tools(project='', session_id='s1', mode='workspace', available_sources=sources)}
+
+    # 建计划
+    plan_res = _invoke(task_tools, 'create_task_plan', goal='检查并改稿',
+                       steps=[{'id': 's1', 'title': '读取与改稿', 'purpose': '核对剧本'}])
+    assert plan_res['ok'] is True
+
+    # read_file / grep_files / edit_file 都返回合法 source_id
+    r = _invoke(fs_tools, 'read_file', path=str(doc), start_line=1, end_line=5)
+    assert r['ok'] and r.get('source_id', '').startswith('file:')
+    g = _invoke(fs_tools, 'grep_files', query='雨夜', path=str(project))
+    assert g['ok'] and g['matches'][0].get('source_id', '').startswith('file:')
+    e = _invoke(fs_tools, 'edit_file', path=str(doc), target='雨夜重逢', replacement='雨夜重逢（修订）')
+    assert e['ok'] and e.get('source_id', '').startswith('file:')
+
+    # 直接拿 read_file 返回的 source_id 调 record_step_result 必须成功通过证据校验
+    step_res = _invoke(task_tools, 'record_step_result', step_id='s1', output='已完成剧本修订',
+                       source_ids=[r['source_id'], e['source_id']])
+    assert step_res['ok'] is True and step_res['status'] == 'completed'
+

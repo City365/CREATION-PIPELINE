@@ -6,7 +6,7 @@
 - 工作区权限：写和命令限制在允许的根目录内；
 - 完全权限：放开全盘（系统目录除外），高危命令仍然强制阻断。
 """
-import fnmatch, json, os, re, shutil, subprocess, threading, time
+import fnmatch, hashlib, json, os, re, shutil, subprocess, threading, time
 from pathlib import Path
 
 from langchain_core.tools import tool
@@ -20,8 +20,9 @@ MAX_LIST_ENTRIES = 200
 MAX_OUTPUT = 30000
 SKIP_DIRS = {'.git', 'node_modules', '.venv', 'venv', '__pycache__', '.workspace', '.cache', '.回收站', '_trash'}
 
-# 发布交付文件时串行登记，避免同一轮并发调用把 6 个上限判穿
+# 发布交付文件与登记来源时的线程锁（支持只读工具并发执行）
 _PUBLISH_LOCK = threading.Lock()
+_SOURCES_LOCK = threading.Lock()
 
 
 def _fail(message, **extra):
@@ -67,11 +68,12 @@ def _entry(path):
         return {'name': path.name, 'type': 'unknown', 'size': 0, 'modified': 0}
 
 
-def build_local_tools(project=None, session_id=None, mode=None, roots=None, publish=None, receipt=None):
+def build_local_tools(project=None, session_id=None, mode=None, roots=None, publish=None, receipt=None, available_sources=None):
     """按当前权限档位构建本地文件 / 命令工具。
 
     传入 publish / receipt 时额外提供 publish_artifact：把磁盘上已有的文件挂到对话里出卡片。
-    脚本或命令生成的产物不经过模型参数，只能靠它登记成交付文件。
+    传入 available_sources 时，read_file / grep_files / edit_file / write_file / publish_artifact
+    会自动登记并返回 source_id，使本地文件操作结果可直接作为 record_step_result 的合法来源依据。
     """
     key = perms.normalize(mode)
     allowed = perms.allowed_roots(project, roots)
@@ -81,6 +83,29 @@ def build_local_tools(project=None, session_id=None, mode=None, roots=None, publ
         base = project_files.session_dir(project, session_id, frozen_root)
         # Project scope must not include the shared legacy backend directory.
         allowed = [frozen_root] + [p for p in allowed if p != perms.AGENT_WORKSPACE.resolve()]
+
+    def _record_source(target, kind='workspace_file', excerpt=''):
+        if available_sources is None:
+            return ''
+        resolved = Path(target).resolve()
+        rel = ''
+        if frozen_root:
+            try:
+                rel = resolved.relative_to(frozen_root.resolve()).as_posix()
+            except ValueError:
+                rel = ''
+        ident = rel or str(resolved)
+        sid = 'file:' + (rel if rel and len(rel) <= 80 else hashlib.sha256(ident.encode('utf-8')).hexdigest()[:12])
+        with _SOURCES_LOCK:
+            available_sources[sid] = {
+                'id': sid,
+                'kind': kind,
+                'title': resolved.name,
+                'path': str(resolved),
+                'relative_path': rel,
+                'content': str(excerpt or '')[:600],
+            }
+        return sid
 
 
     def resolve(value):
@@ -201,19 +226,27 @@ def build_local_tools(project=None, session_id=None, mode=None, roots=None, publ
                 chunk = chunk[:size_limit]
                 line_clipped = True
             actual_end = s_line + len(selected) - 1 if selected else s_line - 1
-            return {'ok': True, 'path': str(target), 'name': target.name, 'bytes': size,
-                    'characters': len(text), 'total_lines': total_lines,
-                    'start_line': s_line, 'end_line': actual_end,
-                    'content': chunk,
-                    'next_line': (actual_end + 1) if actual_end < total_lines else None,
-                    'truncated': size > MAX_READ_BYTES or line_clipped}
+            sid = _record_source(target, excerpt=chunk)
+            payload = {'ok': True, 'path': str(target), 'name': target.name, 'bytes': size,
+                       'characters': len(text), 'total_lines': total_lines,
+                       'start_line': s_line, 'end_line': actual_end,
+                       'content': chunk,
+                       'next_line': (actual_end + 1) if actual_end < total_lines else None,
+                       'truncated': size > MAX_READ_BYTES or line_clipped}
+            if sid:
+                payload['source_id'] = sid
+            return payload
         offset = max(0, int(start or 0))
         size_limit = max(200, min(12000, int(limit or 6000)))
         chunk = text[offset:offset + size_limit]
-        return {'ok': True, 'path': str(target), 'name': target.name, 'bytes': size,
-                'characters': len(text), 'total_lines': total_lines, 'content': chunk, 'start': offset,
-                'next_start': offset + len(chunk) if offset + len(chunk) < len(text) else None,
-                'truncated': size > MAX_READ_BYTES}
+        sid = _record_source(target, excerpt=chunk)
+        payload = {'ok': True, 'path': str(target), 'name': target.name, 'bytes': size,
+                   'characters': len(text), 'total_lines': total_lines, 'content': chunk, 'start': offset,
+                   'next_start': offset + len(chunk) if offset + len(chunk) < len(text) else None,
+                   'truncated': size > MAX_READ_BYTES}
+        if sid:
+            payload['source_id'] = sid
+        return payload
 
     @tool
     def edit_file(path: str, target: str, replacement: str, replace_all: bool = False) -> dict:
@@ -254,6 +287,9 @@ def build_local_tools(project=None, session_id=None, mode=None, roots=None, publ
             return _fail('写入失败：' + str(exc))
         result = {'ok': True, **perms.public(file_target), 'bytes': file_target.stat().st_size,
                   'replacements': matches if replace_all else 1, 'backup': backup}
+        sid = _record_source(file_target, excerpt=new_body)
+        if sid:
+            result['source_id'] = sid
         return _register_written(file_target, result)
 
     @tool
@@ -281,6 +317,9 @@ def build_local_tools(project=None, session_id=None, mode=None, roots=None, publ
             return _fail('写入失败：' + str(exc))
         result = {'ok': True, **perms.public(target), 'bytes': target.stat().st_size,
                   'appended': str(mode).lower() == 'append', 'backup': backup}
+        sid = _record_source(target, excerpt=body)
+        if sid:
+            result['source_id'] = sid
         return _register_written(target, result)
 
     @tool
@@ -443,7 +482,11 @@ def build_local_tools(project=None, session_id=None, mode=None, roots=None, publ
                     if len(matches) >= cap:
                         truncated = True
                         return
-                    matches.append({'path': str(fpath), 'relative_path': rel, 'line': lineno, 'text': line.strip()[:300]})
+                    sid = _record_source(fpath, excerpt=line.strip())
+                    row = {'path': str(fpath), 'relative_path': rel, 'line': lineno, 'text': line.strip()[:300]}
+                    if sid:
+                        row['source_id'] = sid
+                    matches.append(row)
 
         if root.is_file():
             scan_one(root, root.name)
@@ -605,8 +648,17 @@ def build_local_tools(project=None, session_id=None, mode=None, roots=None, publ
                 artifacts = receipt.setdefault('artifacts', [])
                 if not any(a['id']==artifact['id'] for a in artifacts):artifacts.append(artifact)
                 publish({'type':'artifact','file':artifact})
-            return {'ok': True, 'artifact': artifact, 'source_path': str(target),
-                    'note': '文件已挂到当前对话，前端会自动显示可点击的预览卡片，不需要输出下载链接或重复正文'}
+            sid = ''
+            if available_sources is not None:
+                sid = 'artifact:' + artifact['id']
+                with _SOURCES_LOCK:
+                    available_sources[sid] = {'id': sid, 'kind': 'artifact', 'title': artifact['name'],
+                                              'content': '已发布的本地文件交付物。', 'file_id': artifact['id']}
+            payload = {'ok': True, 'artifact': artifact, 'source_path': str(target),
+                       'note': '文件已挂到当前对话，前端会自动显示可点击的预览卡片，不需要输出下载链接或重复正文'}
+            if sid:
+                payload['source_id'] = sid
+            return payload
         tools.append(publish_artifact)
 
     note = ('\n【权限】当前档位：' + perms.MODES[key]['label'] + '。' + perms.MODES[key]['hint']

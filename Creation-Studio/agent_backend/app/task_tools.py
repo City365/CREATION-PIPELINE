@@ -42,7 +42,7 @@ def build_task_tools(receipt, question, publish, available_sources, project=None
         return {'ok':True,'source_id':source['id'],'title':source['title'],'content':source['content']}
     @tool
     def record_step_result(step_id: str, output: str, source_ids: list[str], status: str='completed') -> dict:
-        """记录计划步骤的实际产出与来源。output 是面向用户的结论或待核验事项，不是内部思维链。source_ids 只能引用 user_input、已经读取的指导文档或工作空间工具返回的 source_id。无业务工具，不得声称已计算业务数据。status 可为 completed 或 blocked。"""
+        """记录计划步骤的实际产出与来源。output 是面向用户的结论或待核验事项，不是内部思维链。source_ids 只能引用 user_input、已经读取的指导文档、工作空间工具或本地文件工具（read_file/grep_files/edit_file/write_file/publish_artifact）返回的 source_id。无业务工具，不得声称已计算业务数据。status 可为 completed 或 blocked。"""
         with lock:
             step=next((s for s in receipt.get('plan',{}).get('steps',[]) if s['id']==step_id),None)
             if not step:return {'ok':False,'error':'步骤不在计划中，请先制定有效计划'}

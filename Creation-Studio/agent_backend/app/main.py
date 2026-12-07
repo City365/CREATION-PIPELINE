@@ -430,7 +430,7 @@ async def _chat(req,project,authorization,picks=None):
     # 智能推荐：出决策选择卡。只读、不落盘，任何权限档位都保留。
     tools += build_interaction_tools(publish_event, receipt)
     tools += build_local_tools(project=project, session_id=req.session_id, mode=mode, roots=perm_roots,
-                               publish=pending.append, receipt=receipt)
+                               publish=pending.append, receipt=receipt, available_sources=sources)
     # 落盘回读：只读 spill 目录，不放宽任何权限档位，只在有输出被裁剪时才有用。
     tools += spill.build_spill_tools()
     # 外部 MCP 工具：配置在应用包的 mcp_servers 里，加一个 server 不用改后端代码。
