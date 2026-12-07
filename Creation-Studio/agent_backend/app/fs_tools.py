@@ -6,7 +6,7 @@
 - 工作区权限：写和命令限制在允许的根目录内；
 - 完全权限：放开全盘（系统目录除外），高危命令仍然强制阻断。
 """
-import json, os, shutil, subprocess, threading, time
+import fnmatch, json, os, re, shutil, subprocess, threading, time
 from pathlib import Path
 
 from langchain_core.tools import tool
@@ -18,6 +18,7 @@ MAX_TEXT_CHARS = 300000
 MAX_READ_BYTES = 2000000
 MAX_LIST_ENTRIES = 200
 MAX_OUTPUT = 30000
+SKIP_DIRS = {'.git', 'node_modules', '.venv', 'venv', '__pycache__', '.workspace', '.cache', '.回收站', '_trash'}
 
 # 发布交付文件时串行登记，避免同一轮并发调用把 6 个上限判穿
 _PUBLISH_LOCK = threading.Lock()
@@ -352,9 +353,125 @@ def build_local_tools(project=None, session_id=None, mode=None, roots=None, publ
         return {'ok': True, 'from': str(source), **perms.public(target),
                 'bytes': target.stat().st_size if target.is_file() else 0, 'backup': backup}
 
+    def _is_protected_system_path(target):
+        if not project or not frozen_root:
+            return False
+        try:
+            rel = target.resolve().relative_to(frozen_root.resolve()).as_posix().lower()
+        except ValueError:
+            return False
+        return (rel == '.workspace' or rel.startswith('.workspace/')
+                or rel == '.cache' or rel.startswith('.cache/')
+                or rel == 'assets/.版本' or rel.startswith('assets/.版本/'))
+
+    @tool
+    def find_files(pattern: str = '*', path: str = '', max_results: int = 100) -> dict:
+        """按通配符递归查找项目/目录中的文件（支持如 *.md、*分镜*、第1集/*.txt）。默认跳过 .git / node_modules / .workspace / .cache。"""
+        try:
+            root = resolve(path or str(base))
+        except PermissionError as exc:
+            return _fail(str(exc))
+        if not root.is_dir():
+            return _fail('不是目录：' + str(root))
+        pat = str(pattern or '*').strip() or '*'
+        cap = max(1, min(200, int(max_results or 100)))
+        items, truncated = [], False
+        pat_low = pat.lower()
+        for current, dirs, files in os.walk(root):
+            dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith('.'))
+            cur_path = Path(current)
+            for fname in sorted(files):
+                if fname.startswith('.'):
+                    continue
+                fpath = cur_path / fname
+                try:
+                    rel = fpath.relative_to(root).as_posix()
+                except ValueError:
+                    rel = fname
+                if fnmatch.fnmatch(fname.lower(), pat_low) or fnmatch.fnmatch(rel.lower(), pat_low):
+                    if len(items) >= cap:
+                        truncated = True
+                        break
+                    entry = _entry(fpath)
+                    entry['path'] = str(fpath)
+                    entry['relative_path'] = rel
+                    items.append(entry)
+            if truncated:
+                break
+        return {'ok': True, 'root': str(root), 'pattern': pat, 'count': len(items),
+                'truncated': truncated, 'items': items}
+
+    @tool
+    def grep_files(query: str, path: str = '', glob: str = '', regex: bool = False, max_matches: int = 80) -> dict:
+        """在目录或单个文本文件中检索关键词或正则表达式，返回文件路径、行号（从 1 开始）与命中行内容。自动跳过二进制文件及 .git / node_modules / .workspace。"""
+        needle = str(query or '')
+        if not needle:
+            return _fail('query 不能为空')
+        try:
+            root = resolve(path or str(base))
+        except PermissionError as exc:
+            return _fail(str(exc))
+        if not root.exists():
+            return _fail('路径不存在：' + str(root))
+        matcher = None
+        if regex:
+            try:
+                matcher = re.compile(needle, re.I)
+            except re.error as exc:
+                return _fail('正则表达式无效：' + str(exc))
+        needle_low = needle.lower()
+        glob_pat = str(glob or '').strip().lower()
+        cap = max(1, min(200, int(max_matches or 80)))
+        matches, truncated, scanned = [], False, 0
+
+        def scan_one(fpath, rel):
+            nonlocal truncated, scanned
+            try:
+                size = fpath.stat().st_size
+                if size == 0 or size > MAX_READ_BYTES:
+                    return
+                data = fpath.read_bytes()
+            except OSError:
+                return
+            if _looks_binary(data):
+                return
+            scanned += 1
+            text = _decode(data)
+            for lineno, line in enumerate(text.splitlines(), 1):
+                hit = bool(matcher.search(line)) if matcher else (needle_low in line.lower())
+                if hit:
+                    if len(matches) >= cap:
+                        truncated = True
+                        return
+                    matches.append({'path': str(fpath), 'relative_path': rel, 'line': lineno, 'text': line.strip()[:300]})
+
+        if root.is_file():
+            scan_one(root, root.name)
+        else:
+            for current, dirs, files in os.walk(root):
+                dirs[:] = sorted(d for d in dirs if d not in SKIP_DIRS and not d.startswith('.'))
+                cur_path = Path(current)
+                for fname in sorted(files):
+                    if fname.startswith('.'):
+                        continue
+                    fpath = cur_path / fname
+                    try:
+                        rel = fpath.relative_to(root).as_posix()
+                    except ValueError:
+                        rel = fname
+                    if glob_pat and not (fnmatch.fnmatch(fname.lower(), glob_pat) or fnmatch.fnmatch(rel.lower(), glob_pat)):
+                        continue
+                    scan_one(fpath, rel)
+                    if truncated:
+                        break
+                if truncated:
+                    break
+        return {'ok': True, 'root': str(root), 'query': needle, 'scanned_files': scanned,
+                'count': len(matches), 'truncated': truncated, 'matches': matches}
+
     @tool
     def delete_file(path: str) -> dict:
-        """删除文件或空目录。删除前自动备份到工作空间的 _trash 目录，可人工恢复。"""
+        """删除文件或空目录。删除前自动备份到回收站；受项目正式索引（.workspace/catalog.sqlite）托管的正式文档与系统目录禁止直接删除。"""
         denied = _denied_delete(key)
         if denied:
             return denied
@@ -364,6 +481,19 @@ def build_local_tools(project=None, session_id=None, mode=None, roots=None, publ
             return _fail(str(exc))
         if not target.exists():
             return _fail('路径不存在：' + str(target))
+        if _is_protected_system_path(target):
+            return _fail('系统保留目录受保护，禁止删除：' + str(target))
+        if project and frozen_root and target.resolve().is_relative_to(frozen_root.resolve()) and (frozen_root / '.workspace/catalog.sqlite').is_file():
+            rel = target.resolve().relative_to(frozen_root.resolve()).as_posix()
+            try:
+                if target.is_file() and workspace_catalog.lookup(project, frozen_root, relative=rel):
+                    return _fail('该文件由项目正式文档索引（.workspace/catalog.sqlite）托管，禁止绕过索引直接删除以免引发 409 版本冲突：' + rel)
+                if target.is_dir():
+                    with workspace_catalog.connection(project, frozen_root) as db:
+                        if db is not None and db.execute('SELECT 1 FROM files WHERE relative_path LIKE ? LIMIT 1', (rel + '/%',)).fetchone():
+                            return _fail('该目录包含受项目文档索引托管的正式文档，禁止直接删除：' + rel)
+            except HTTPException as exc:
+                return _fail(str(exc.detail))
         try:
             if target.is_dir():
                 if any(target.iterdir()):
@@ -442,7 +572,7 @@ def build_local_tools(project=None, session_id=None, mode=None, roots=None, publ
                      'timed_out': timed_out, 'blocked': False})
         return payload
 
-    tools = [read_permission, list_dir, read_file, edit_file, write_file, make_dir, move_file, copy_file, delete_file, run_command]
+    tools = [read_permission, list_dir, find_files, grep_files, read_file, edit_file, write_file, make_dir, move_file, copy_file, delete_file, run_command]
 
     if publish is not None and receipt is not None:
         @tool

@@ -19,6 +19,8 @@ CAPABILITIES.update({
 CAPABILITIES.update({
     'read_permission': 'read_or_plan',
     'list_dir': 'read_or_plan',
+    'find_files': 'read_or_plan',
+    'grep_files': 'read_or_plan',
     'read_file': 'read_or_plan',
     'edit_file': 'fs_write',
     'write_file': 'fs_write',
@@ -64,7 +66,7 @@ def risk_of(name):
 # Match the underlying HTTP operations, including video polling's caller budget.
 TOOL_TIMEOUTS = {'web_search': 40, 'web_fetch': 40, 'generate_image': 310, 'submit_video_job': 70, 'probe_video': 70,
                  'extract_frames': 250, 'describe_image': 190,
-                 'read_permission': 20, 'list_dir': 60, 'read_file': 60, 'edit_file': 120, 'write_file': 120,
+                 'read_permission': 20, 'list_dir': 60, 'find_files': 60, 'grep_files': 60, 'read_file': 60, 'edit_file': 120, 'write_file': 120,
                  'make_dir': 30, 'move_file': 300, 'copy_file': 300, 'delete_file': 120,
                  'publish_artifact': 120, 'ask_choice': 20, 'read_tool_output': 20, 'spawn_subagent': 620, 'run_parallel_subagents': 620, 'set_goal': 20, 'add_goal_progress': 20, 'complete_goal': 20}
 
