@@ -5,6 +5,7 @@ from typing import Literal
 from collections import deque
 from app.task_tools import build_task_tools
 from app.create_tools import build_creation_tools, _http
+from app.studio_tools import build_studio_tools
 from app.execution import content_text, tick
 from app.cycle_trace import CycleTrace
 from app.web_tools import build_web_tools, WEB_PROMPT
@@ -427,6 +428,7 @@ async def _chat(req,project,authorization,picks=None):
             raise HTTPException(400,'所选技能不存在或已停用，请重新选择')
     if req.web_search: tools += build_web_tools()
     tools += build_creation_tools(publish_event, project, req.session_id)
+    tools += build_studio_tools(project=project, mode=mode)
     # 智能推荐：出决策选择卡。只读、不落盘，任何权限档位都保留。
     tools += build_interaction_tools(publish_event, receipt)
     tools += build_local_tools(project=project, session_id=req.session_id, mode=mode, roots=perm_roots,
@@ -439,8 +441,8 @@ async def _chat(req,project,authorization,picks=None):
     # 跨轮目标维护工具：任何应用、任何权限档位都保留（只写自己的 goal 记录）。
     tools += goal_store.build_goal_tools(project, req.session_id)
     if mode=='readonly':
-        # 仅查看档不落盘：生成图片/视频、抽帧、交付文件都会写盘，一律不挂给模型。
-        tools=[tool for tool in tools if tool.name not in ('create_workspace_artifact','publish_artifact','generate_image','submit_video_job','extract_frames')]
+        # 仅查看档不落盘：生成图片/视频、抽帧、交付文件、创作台写入都会改盘，一律不挂给模型。
+        tools=[tool for tool in tools if tool.name not in ('create_workspace_artifact','publish_artifact','generate_image','submit_video_job','extract_frames','bind_asset_subject','update_shot_slot','assign_media_episode')]
     base_prompt=system_prompt(topic,skill_names,project_hint,summary_prompt,[{k:a[k] for k in ('id','name','status','suffix')}|{'excerpt':(a.get('text') or '')[:600]} for a in attachments],bool(checkpoint),permission=permission,skill_catalog=skill_list,selection=picks)
     if any(t.name == 'web_search' for t in tools): base_prompt += WEB_PROMPT
     else: base_prompt += '\n【联网检索关闭】本轮未启用联网检索，不可声称已搜索或读取网络网页，也不要通过命令工具绕过联网开关。需要实时资料时提示用户开启输入框旁的联网检索。'

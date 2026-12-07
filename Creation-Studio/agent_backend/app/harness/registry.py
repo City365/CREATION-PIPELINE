@@ -13,6 +13,10 @@ CAPABILITIES.update({
     'probe_video': 'read_or_plan',
     'extract_frames': 'media_write',
     'describe_image': 'read_or_plan',
+    'studio_query': 'read_or_plan',
+    'bind_asset_subject': 'workspace_write',
+    'update_shot_slot': 'workspace_write',
+    'assign_media_episode': 'workspace_write',
 })
 
 # 本地文件与命令类能力：只读档只能读，写档和命令档由 permissions.py 按用户选择的档位二次裁决。
@@ -68,7 +72,8 @@ TOOL_TIMEOUTS = {'web_search': 40, 'web_fetch': 40, 'generate_image': 310, 'subm
                  'extract_frames': 250, 'describe_image': 190,
                  'read_permission': 20, 'list_dir': 60, 'find_files': 60, 'grep_files': 60, 'read_file': 60, 'edit_file': 120, 'write_file': 120,
                  'make_dir': 30, 'move_file': 300, 'copy_file': 300, 'delete_file': 120,
-                 'publish_artifact': 120, 'ask_choice': 20, 'read_tool_output': 20, 'spawn_subagent': 620, 'run_parallel_subagents': 620, 'set_goal': 20, 'add_goal_progress': 20, 'complete_goal': 20}
+                 'publish_artifact': 120, 'ask_choice': 20, 'read_tool_output': 20, 'spawn_subagent': 620, 'run_parallel_subagents': 620, 'set_goal': 20, 'add_goal_progress': 20, 'complete_goal': 20,
+                 'studio_query': 40, 'bind_asset_subject': 40, 'update_shot_slot': 60, 'assign_media_episode': 40}
 
 def tool_timeout(name, args, default):
     if name == 'wait_video_job':

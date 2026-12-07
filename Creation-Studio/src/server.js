@@ -27,6 +27,8 @@ const internalAuth = require('./internal-auth');
 const executorChannel = require('./executor-channel');
 const executorTransport = require('./executor-transport');
 const projects = require('./projects');
+const workspaceCatalog = require('./workspace-catalog');
+const artifacts = require('./project-artifacts');
 const workspace = require('./workspace');
 const workspaceMigrate = require('./workspace-migrate');
 const styles = require('./styles');
@@ -50,6 +52,7 @@ const workbenchStore = require('./workbench-store');
 const workbenchRoutes = require('./workbench-routes');
 const concatRpcRoutes = require('./concat-rpc-routes');
 const concatAssetRoutes = require('./concat-asset-routes');
+const concatEngine = require('./concat-engine');
 const musicRoutes = require('./music-routes');
 const generationStore = require('./generation-store');
 const creativeRoutes = require('./creative-routes');
@@ -103,6 +106,9 @@ const STATIC = {
   '/app.init.js': ['app.init.js', 'text/javascript; charset=utf-8'],
   '/app.jobs.js': ['app.jobs.js', 'text/javascript; charset=utf-8'],
   '/app.media.js': ['app.media.js', 'text/javascript; charset=utf-8'],
+  '/oneclick-vue.js': ['oneclick-vue.js', 'text/javascript; charset=utf-8'],
+  '/oneclick-vue.html': ['oneclick-vue.html', 'text/html; charset=utf-8'],
+  '/oneclick.css': ['oneclick.css', 'text/css; charset=utf-8'],
   '/app.oneclick.js': ['app.oneclick.js', 'text/javascript; charset=utf-8'],
   '/app.ops.js': ['app.ops.js', 'text/javascript; charset=utf-8'],
   '/app.settings.js': ['app.settings.js', 'text/javascript; charset=utf-8'],
@@ -256,6 +262,26 @@ function serveFile(req, res, file, { download = false } = {}) {
     ...(download ? { 'Content-Disposition': `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(abs))}` } : {}),
   });
   fs.createReadStream(abs).pipe(res);
+}
+
+function registerAsset(project, saved, actorId = '') {
+  if (!project?.workspaceAddress) return saved;
+  const row = workspaceCatalog.register(project, 'assets/' + saved.rel, actorId);
+  return { ...saved, fileId: row.file_id, version: row.version };
+}
+
+function indexedAssetView(project, result, folder) {
+  if (!project?.workspaceAddress) return result;
+  const records = workspaceCatalog.list(project).filter(row => row.relative_path.startsWith('assets/'));
+  const byPath = new Map(records.map(row => [row.relative_path.slice(7).toLowerCase(), row]));
+  for (const item of [...(result.items || []), ...(result.files || [])]) {
+    const row = byPath.get(String(item.rel || '').toLowerCase());
+    if (row) Object.assign(item, { fileId: row.file_id, version: row.version });
+  }
+  const prefix = folder ? 'assets/' + folder + '/' : 'assets/';
+  return { ...result, indexedFiles: records.filter(row => row.relative_path.startsWith(prefix))
+    .filter(row => fs.existsSync(workspace.resolveWithin(workspace.dirFor(project), row.relative_path)))
+    .map(row => ({ ...row, url: '/api/projects/' + encodeURIComponent(project.id) + '/files/' + row.file_id + '/content' })) };
 }
 
 function saveBase64Upload(name, base64, folder, projectId, type, subfolder) {
@@ -428,6 +454,32 @@ function collectJobFilters(url) {
  * 前端只需要同源访问，不用处理 CORS，也不暴露后端端口。
  */
 let servicesCache = { at: 0, value: null };
+
+/**
+ * 剪辑台后端的自述：引擎是控制器自己的子进程（concat-cli serve），
+ * 没有固定端口——端口交给系统挑，启动横幅里读回来。所以这里只报进程与连接状态。
+ * status() 是纯读，不会顺手把引擎起起来。
+ */
+function concatServiceInfo() {
+  const info = concatEngine.status();
+  const out = {
+    ok: Boolean(info.running),
+    kind: 'engine',
+    exe: info.exe,
+    profile: info.profile,
+    pid: info.pid || 0,
+    addr: info.addr || '',
+    apiVersion: info.apiVersion || '',
+    restarts: info.restarts || 0,
+    uptimeMs: info.running ? (info.uptimeMs || 0) : 0,
+  };
+  // 手动停止不该看起来像故障：只有「二进制不在」和「引擎自己吐出来的错」才算 error，
+  // 想看更细的（退出码、重启次数）去看 GET /api/concat/engine
+  if (!info.exeExists) out.error = '找不到引擎：' + info.exe;
+  else if (!info.running && info.error) out.error = info.error;
+  return out;
+}
+
 async function checkServices() {
   const now = Date.now();
   if (servicesCache.value && now - servicesCache.at < 4000) return servicesCache.value;
@@ -436,6 +488,7 @@ async function checkServices() {
   const managerUrl = ((mgrCh && mgrCh.baseUrl) || process.env.WMD_MANAGER_URL || 'http://127.0.0.1:17778').replace(/\/+$/, '');
   const out = {
     agent: { ok: false, url: AGENT_URL },
+    concat: concatServiceInfo(),
     manager: { ok: false, url: managerUrl, configured: !!mgrCh },
   };
   try {
@@ -597,7 +650,7 @@ async function handle(req, res) {
     return project;
   };
   let activeProject = null;
-  try { activeProject = currentUser && currentUser.activeProjectId ? assertProject(currentUser.activeProjectId) : null; } catch { activeProject = null; }
+  try { const internalPid = internalCall ? String(req.headers['x-project-id'] || url.searchParams.get('projectId') || '').trim() : ''; const effectivePid = (currentUser && currentUser.activeProjectId) || internalPid; activeProject = effectivePid ? assertProject(effectivePid) : null; } catch { activeProject = null; }
   const projectId = activeProject ? activeProject.id : '';
   // 客户端传来的 projectId 不可信：先查归属再放行；空值表示“未归档”。
   // 'default' / 'unassigned' 是旧的“未归档”桶名，不能当成真实项目去查，否则新账号首屏就 404。
@@ -734,7 +787,7 @@ async function handle(req, res) {
   const scopeKey = (value) => scoped(value) || unassignedKey();
 
   // 剪辑台：页面是 Concat 原生服务的客户端，本层只做传输（/api/concat/engine、/rpc、/frame）
-  if (await concatRpcRoutes(req, res, url, { ok, readBody })) return;
+  if (await concatRpcRoutes(req, res, url, { ok, readBody, assertProject, activeProject })) return;
   // 剪辑台的素材缓存（缩略图 / 波形）：引擎没有这两样，浏览器需要有人算一次
   if (await concatAssetRoutes(req, res, url)) return;
   // 曲库：数据在独立的「剪映控制 API」服务里，这层只转发 + 试听直出
@@ -1064,6 +1117,25 @@ async function handle(req, res) {
     }
   }
 
+  const catalogRoute = /^\/api\/projects\/([^/]+)\/files(?:\/([^/]+)(\/content)?)?$/.exec(pathname);
+  if (catalogRoute && (method === 'GET' || (method === 'POST' && !catalogRoute[2]))) {
+    const project = assertProject(catalogRoute[1]);
+    const catalog = require('./workspace-catalog');
+    if (!project.workspaceAddress) return bad(res, '旧项目文件索引等待迁移', 409);
+    if (method === 'POST') {
+      const body = await readBody(req);
+      if (typeof body?.relativePath !== 'string') return bad(res, '请提供相对项目地址');
+      return ok(res, catalog.register(project, body.relativePath, currentUser?.id || ''));
+    }
+    if (!catalogRoute[2]) return ok(res, { items: catalog.list(project) });
+    const item = catalog.resolve(project, catalogRoute[2]);
+    if (catalogRoute[3]) {
+      if (!item?.exists || !fs.statSync(item.path).isFile()) return bad(res, '文件不存在', 404);
+      return serveFile(req, res, item.path, { download: url.searchParams.get('download') === '1' });
+    }
+    return item ? ok(res, item) : bad(res, '文件记录不存在', 404);
+  }
+
   if (method === 'GET' && pathname === '/api/workspace') {
     const preview = workspaceMigrate.preview();
     const paths = activeProject ? workspace.pathsFor(activeProject) : null;
@@ -1106,7 +1178,8 @@ async function handle(req, res) {
     const asked = String(req.headers['x-project-id'] || '').trim();
     let agentProject = projectId || AGENT_PROJECT;
     if (asked) {
-      try { agentProject = assertProject(asked).id; } catch { agentProject = projectId || AGENT_PROJECT; }
+      if (pathname.startsWith('/api/agent/oneclick')) agentProject = assertProject(asked).id;
+      else { try { agentProject = assertProject(asked).id; } catch { agentProject = projectId || AGENT_PROJECT; } }
     }
     req.headers['x-project-id'] = agentProject;
     return proxyAgent(req, res, pathname, url.search);
@@ -1142,6 +1215,16 @@ function pidOnPort(port) {
   } catch { return 0; }
 }
 async function serviceHealth(name) {
+  // 剪辑引擎是本进程的子进程：没起的时候不能去 ping，ping 会顺手把它拉起来
+  if (name === 'concat') {
+    if (!concatEngine.running) return { ok: false, error: '未启动' };
+    try {
+      const version = await concatEngine.call('version', {}, { timeout: 4000 });
+      return { ok: true, data: { version, ...concatEngine.status() } };
+    } catch (err) {
+      return { ok: false, error: publicError(err) };
+    }
+  }
   const url = name === 'agent' ? AGENT_URL + '/agent/health' : MANAGER_BASE + '/health';
   try {
     const res = await httpJson(url, name === 'agent' ? { headers: { 'X-Project-Id': AGENT_PROJECT }, timeoutMs: 1500 } : { timeoutMs: 1500 });
@@ -1151,10 +1234,31 @@ async function serviceHealth(name) {
   }
 }
 async function controlService(name, action) {
-  if (!['agent', 'manager'].includes(name)) throw new Error('未知服务');
+  if (!['agent', 'manager', 'concat'].includes(name)) throw new Error('未知服务');
   if (!['start', 'stop'].includes(action)) throw new Error('未知操作');
   const pids = readServicePids();
   const health = await serviceHealth(name);
+  if (name === 'concat') {
+    // 引擎由本进程持有（concat-cli serve），启停直接走引擎自己的进出口，
+    // 不写 service-pids.json：它不是独立服务，控制器一重启它就该跟着没
+    if (action === 'start') {
+      if (health.ok) return { ok: true, running: true, already: true };
+      try {
+        // 第一次调用会顺带 spawn 引擎，等它把启动横幅里的端口与令牌吐出来
+        await concatEngine.call('version', {}, { timeout: 30000 });
+      } catch (err) {
+        servicesCache.at = 0;
+        return { ok: false, running: false, error: publicError(err) };
+      }
+      const info = concatEngine.status();
+      servicesCache.at = 0;
+      return { ok: true, running: true, pid: info.pid, addr: info.addr, apiVersion: info.apiVersion };
+    }
+    concatEngine.stop();
+    servicesCache.at = 0;
+    await new Promise((r) => setTimeout(r, 400));
+    return { ok: !concatEngine.running, running: !!concatEngine.running, stopped: !concatEngine.running };
+  }
   if (action === 'start') {
     if (health.ok) return { ok: true, running: true, already: true };
     if (name === 'agent') {
@@ -1216,7 +1320,7 @@ async function controlService(name, action) {
     if (!internalCall) return bad(res, 'forbidden', 403);
     const project = projects.get(internalProjectRoute[1]);
     if (!project) return bad(res, '项目不存在', 404);
-    return ok(res, { id: project.id, tenantId: project.tenantId || tenants.DEFAULT_TENANT });
+    return ok(res, { id: project.id, tenantId: project.tenantId || tenants.DEFAULT_TENANT, dir: workspace.dirFor(project) });
   }
 
   if (method === 'GET' && pathname === '/api/health') return ok(res, { status: 'ok', name: 'creation-studio', uptime: process.uptime(), activeImageTasks:imageTasks.tasks().activeCount() });
@@ -1276,17 +1380,31 @@ async function controlService(name, action) {
     });
   }
 
+  const parseProjectBatch = (body) => {
+    let input = body.json;
+    if (typeof input === 'string') {
+      try { input = JSON.parse(input); } catch { return batch.parseBatch(input); }
+    }
+    const options = { baseDir: body.baseDir, fileDir: body.fileDir, name: body.name };
+    if (input?.pathScope === 'workspace') {
+      const id = scoped(body.projectId);
+      if (!id) throw Object.assign(new Error('请先选择任务所属项目'), { status: 400 });
+      options.workspaceRoot = workspace.dirFor(assertProject(id));
+    }
+    return batch.parseBatch(input, options);
+  };
+
   if (method === 'POST' && pathname === '/api/batch/parse') {
     const body = await readBody(req);
-    return ok(res, batch.parseBatch(body.json, { baseDir: body.baseDir, fileDir: body.fileDir, name: body.name }));
+    return ok(res, parseProjectBatch(body));
   }
 
   if (method === 'POST' && pathname === '/api/batch/add') {
     const body = await readBody(req);
-    const parsed = batch.parseBatch(body.json, { baseDir: body.baseDir, fileDir: body.fileDir, name: body.name });
+    const parsed = parseProjectBatch(body);
     if (!parsed.tasks.some((t) => !t.errors.length)) return bad(res, '没有可提交的任务：' + (parsed.errors[0] || '请检查 JSON'));
     const inputs = batch.toJobInputs(parsed, body.workflowId);
-    const event=events.createFromJobInputs(prepareEventVideos(inputs),{source:'batch',kind:'video',title:parsed.name,projectId:body.projectId||'',policy:body.policy,schedule:body.schedule});
+    const event=events.createFromJobInputs(prepareEventVideos(inputs),{source:'batch',kind:'video',title:parsed.name,projectId:scoped(body.projectId),policy:body.policy,schedule:body.schedule});
     return ok(res,{eventId:event.id,count:event.items.length,tasks:parsed.tasks.length,warnings:parsed.warnings});
   }
 
@@ -1530,7 +1648,8 @@ async function controlService(name, action) {
       } catch (err) { return bad(res, err.message, err.status || 400); }
       body.projectId = targetProject;
     }
-    const event=events.createFromJobInputs([body],{kind:'image',source:'image',title:body.prompt?.slice(0,60),projectId:scoped(body.projectId),paused:body.paused});
+    body.projectId = scoped(body.projectId);
+    const event=events.createFromJobInputs([body],{kind:'image',source:'image',title:body.prompt?.slice(0,60),projectId:body.projectId,paused:body.paused});
     const task=worker.get(event.items[0].refId),eventId=event.id;
     if(body.background)return ok(res,{taskId:task.id,runId:task.id,status:task.status,eventId});
     const result=await worker.wait(task.id);
@@ -1593,9 +1712,13 @@ async function controlService(name, action) {
     const src = path.resolve(String(body.path || ''));
     if (!fs.existsSync(src) || !fs.statSync(src).isFile()) return bad(res, '文件不存在');
     if (!isAllowed(src, tenantId)) return bad(res,'源文件不在素材目录内');
-    const saved = library.saveAssetUpload(path.basename(src), fs.readFileSync(src), body.folder || '');
+    const relative = projectPaths.relOf(projectId, src);
+    if (activeProject?.workspaceAddress && relative.startsWith('assets/')) {
+      return ok(res, registerAsset(activeProject, { rel: relative.slice(7), path: src }, currentUser?.id));
+    }
+    const saved = library.saveAssetUpload(projectId, path.basename(src), fs.readFileSync(src), body.folder || '');
     generationStore.link(src,saved.path);
-    return ok(res, { rel: saved.rel, path: saved.path });
+    return ok(res, registerAsset(activeProject, saved, currentUser?.id));
   }
 
   if (method === 'PUT' && pathname === '/api/config') {
@@ -1872,7 +1995,7 @@ function mediaPath(input) {
 
   if (method === 'POST' && pathname === '/api/events/import') {
     const body = await readBody(req);
-    const parsed = batch.parseBatch(body.json, { baseDir: body.baseDir, fileDir: body.fileDir, name: body.name });
+    const parsed = parseProjectBatch(body);
     const inputs = batch.toJobInputs(parsed, body.workflowId);
     if (!inputs.length) return bad(res, '没有可导入的任务：' + (parsed.errors.join('；') || '请检查 JSON'));
     const event = events.createFromJobInputs(prepareEventVideos(inputs), { kind:'video', policy:body.policy,schedule:body.schedule,draft:body.draft, title: body.title || parsed.name || '', source: 'batch', workflowId: body.workflowId, projectId: scoped(body.projectId), channelId: body.channelId || '' });
@@ -1974,6 +2097,17 @@ function mediaPath(input) {
         timeoutMs: 300000,
       });
       if (!res2.ok || !res2.data) return bad(res, (res2.data && res2.data.error) || '下载失败', 502);
+      if (activeProject?.workspaceAddress && res2.data.name) {
+        const name = sanitizeFilename(res2.data.name, '提取成片.mp4');
+        const remote = await fetch(managerBaseUrl() + '/api/downloads/file?name=' + encodeURIComponent(res2.data.name), {
+          headers: managerAuth(), signal: AbortSignal.timeout(300000),
+        });
+        if (!remote.ok || !remote.body) throw new Error('管家的下载文件无法归档');
+        const dir = artifacts.outputDir(activeProject, 'media/导入', uid('extract-'));
+        const item = await artifacts.receive(activeProject, { path: path.join(dir, name), name }, remote.body, 'manager-extract');
+        return ok(res, { ...res2.data, ...item, managerPath: res2.data.path,
+          url: '/api/projects/' + activeProject.id + '/files/' + item.fileId + '/content' });
+      }
       return ok(res, res2.data);
     } catch (err) {
       return bad(res, '下载失败：' + err.message, 502);
@@ -2184,23 +2318,24 @@ function mediaPath(input) {
   }
 
   if (method === 'GET' && pathname === '/api/assets/library') {
-    return ok(res, assetLayout.scan(projectId));
+    return ok(res, indexedAssetView(activeProject, assetLayout.scan(projectId)));
   }
 
   // 素材库左侧树：点一层读一层，别一次把整棵目录树都读出来；deep=1 时把这个分类下的文件全列出来
   if (method === 'GET' && pathname === '/api/assets/dir') {
-    return ok(res, assetLayout.scanDir(projectId, url.searchParams.get('rel') || '', { deep: url.searchParams.get('deep') === '1' }));
+    const view = assetLayout.scanDir(projectId, url.searchParams.get('rel') || '', { deep: url.searchParams.get('deep') === '1' });
+    return ok(res, indexedAssetView(activeProject, view, view.rel));
   }
 
   if (method === 'GET' && pathname === '/api/assets') {
-    return ok(res, library.scanAssets(projectId));
+    return ok(res, indexedAssetView(activeProject, library.scanAssets(projectId)));
   }
 
   if (method === 'POST' && pathname === '/api/assets/material/upload') {
     const body = await readBody(req);
     const buffer = Buffer.from(String(body.data || '').split(',').pop(), 'base64');
     if (!buffer.length) return bad(res, '图片是空的');
-    return ok(res, assetLayout.saveMaterialBuffer(projectId, body.type, body.name || 'image.png', buffer));
+    return ok(res, registerAsset(activeProject, assetLayout.saveMaterialBuffer(projectId, body.type, body.name || 'image.png', buffer), currentUser?.id));
   }
 
   if (method === 'POST' && pathname === '/api/assets/task') {
@@ -2273,7 +2408,7 @@ function mediaPath(input) {
 
   if (method === 'POST' && pathname === '/api/assets/upload') {
     const body = await readBody(req);
-    return ok(res, saveBase64Upload(body.name, body.data, 'assets', projectId, body.type, body.group || ''));
+    return ok(res, registerAsset(activeProject, saveBase64Upload(body.name, body.data, 'assets', projectId, body.type, body.group || ''), currentUser?.id));
   }
 
   if (method === 'POST' && pathname === '/api/assets/type') {
@@ -2346,6 +2481,18 @@ function mediaPath(input) {
       name: target.name,
       clips: target.items.map((item) => ({ path: item.path, name: item.name, kind: item.kind })),
     })));
+    if (project?.workspaceAddress) {
+      result.created.forEach((draft, index) => {
+        const target = targets[index];
+        const dir = artifacts.outputDir(project, 'editing/剪映', uid('draft-'));
+        const item = { path: path.join(dir, 'draft_content.json') };
+        artifacts.write(project, item, fs.readFileSync(path.join(draft.dir, 'draft_content.json')), 'jianying');
+        const inputs = target.items.map(mediaItem => ({ fileId: artifacts.register(project, mediaItem, 'jianying-input').fileId }));
+        artifacts.write(project, { path: path.join(dir, '素材引用.json') },
+          JSON.stringify({ draftFileId: item.fileId, inputs }, null, 2), 'jianying');
+        Object.assign(draft, { projectDraft: item });
+      });
+    }
     return ok(res, { ...result, drafts: targets.map((target) => ({ name: target.name, clips: target.items.length, episodeId: target.episodeId })) });
   }
 
@@ -2355,7 +2502,7 @@ function mediaPath(input) {
     const plan = planMediaShotNames(projectId);
     if (body.dryRun !== false) return ok(res, plan);
     if (!plan.plan.length) return ok(res, { ...plan, moved: [] });
-    const result = jobs.renameOutputs(plan.plan);
+    const result = jobs.renameOutputs(plan.plan.map(row => ({ ...row, projectId })));
     const root = path.resolve(library.mediaRoot(projectId));
     const relOf = (file) => path.relative(root, path.resolve(file)).split(path.sep).join('/');
     mediaEpisodes.remap(projectId, plan.plan.map((row) => ({ from: relOf(row.oldPath), to: relOf(row.newPath) })));
@@ -2390,7 +2537,7 @@ function mediaPath(input) {
     }
     const root = path.resolve(library.mediaRoot(projectId));
     const jobId = 'import-' + uid();
-    const dir = ensureDir(path.join(root, day, jobId));
+    const dir = activeProject?.workspaceAddress ? artifacts.outputDir(activeProject, 'media/导入', jobId) : ensureDir(path.join(root, day, jobId));
     const target = path.join(dir, name);
     const partial = target + '.part';
     let handle = null;
@@ -2409,7 +2556,29 @@ function mediaPath(input) {
       if (!bytes) throw new Error('文件内容为空');
       await handle.close();
       handle = null;
-      await fs.promises.rename(partial, target);
+      if (activeProject?.workspaceAddress) {
+        const { digest } = workspaceCatalog.fingerprint(partial);
+        const existing = workspaceCatalog.list(activeProject).find(row => {
+          if (!row.relative_path.startsWith('media/导入/import-') || row.digest !== digest || path.basename(row.relative_path) !== name) return false;
+          const file = workspace.resolveWithin(workspace.dirFor(activeProject), row.relative_path);
+          const params = readJson(path.join(path.dirname(file), 'params.json'), null);
+          return fs.existsSync(file) && params?.taskTitle === taskTitle
+            && params?.shotLabel === (shotLabel || path.parse(name).name)
+            && (params?.day || params?.createdAt?.slice(0, 10)) === day;
+        });
+        if (existing) {
+          const file = workspace.resolveWithin(workspace.dirFor(activeProject), existing.relative_path);
+          await fs.promises.unlink(partial);
+          await fs.promises.rmdir(dir);
+          return ok(res, {
+            fileId: existing.file_id, version: existing.version, projectRel: existing.relative_path,
+            name, bytes, kind: fileKind, day, taskTitle, shotLabel: shotLabel || path.parse(name).name,
+            path: file, rel: existing.relative_path.slice('media/'.length), jobId: path.basename(path.dirname(file)),
+            url: '/api/projects/' + activeProject.id + '/files/' + existing.file_id + '/content', reused: true,
+          });
+        }
+      }
+      fs.renameSync(partial, target);
     } catch (err) {
       if (handle) await handle.close().catch(() => {});
       await fs.promises.unlink(partial).catch(() => {});
@@ -2420,6 +2589,7 @@ function mediaPath(input) {
     writeJson(path.join(dir, 'params.json'), {
       id: jobId,
       createdAt: now.toISOString(),
+      day,
       finishedAt: now.toISOString(),
       workflow: '手工导入',
       title: shotLabel || stem,
@@ -2434,7 +2604,7 @@ function mediaPath(input) {
       sourceName: name,
     });
     const rel = path.relative(root, target).split(path.sep).join('/');
-    return ok(res, {
+    const item = {
       path: target,
       rel,
       name,
@@ -2445,7 +2615,8 @@ function mediaPath(input) {
       taskTitle,
       shotLabel: shotLabel || stem,
       url: '/api/media/file?path=' + encodeURIComponent(target),
-    });
+    };
+    return ok(res, artifacts.register(activeProject, item, currentUser?.id || 'media-import'));
   }
 
   if (method === 'POST' && pathname === '/api/media/open') {
@@ -2497,8 +2668,10 @@ function mediaPath(input) {
 
   if (method === 'POST' && pathname === '/api/tts') {
     const body = await readBody(req);
-    const item = await tts.speak({ text: body.text, voice: body.voice, rate: body.rate });
-    return ok(res, item);
+    const project = artifacts.projectFor(scoped(body.projectId));
+    const outputDir = project ? artifacts.outputDir(project, 'media/生成/_未归属', uid('tts-')) : undefined;
+    const item = await tts.speak({ text: body.text, voice: body.voice, rate: body.rate, outputDir });
+    return ok(res, artifacts.register(project, item, currentUser?.id || 'tts'));
   }
 
   if (method === 'POST' && pathname === '/api/llm/chat') {

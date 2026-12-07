@@ -16,7 +16,7 @@ from langchain_core.tools import tool
 WMD_BASE = os.environ.get('WMD_BASE_URL', 'http://127.0.0.1:17821').rstrip('/')
 
 
-def _http(method, path, body=None, timeout=60):
+def _http(method, path, body=None, timeout=60, project_id=''):
     token = os.environ.get('WMD_INTERNAL_TOKEN', '')
     if not token:
         data_dir = Path(os.environ.get('WMD_DATA_DIR') or Path(__file__).resolve().parents[2] / 'data')
@@ -25,11 +25,14 @@ def _http(method, path, body=None, timeout=60):
         except (OSError, ValueError, KeyError):
             raise RuntimeError('内部服务凭据不可用，请先启动创作台服务，或检查 WMD_DATA_DIR')
     data = json.dumps(body, ensure_ascii=False).encode('utf-8') if body is not None else None
+    headers = {'Content-Type': 'application/json', 'X-WMD-Internal': token}
+    if project_id:
+        headers['X-Project-Id'] = str(project_id)
     req = urllib.request.Request(
         WMD_BASE + path,
         data=data,
         method=method,
-        headers={'Content-Type': 'application/json', 'X-WMD-Internal': token},
+        headers=headers,
     )
     try:
         with urllib.request.urlopen(req, timeout=timeout) as res:
