@@ -6,8 +6,9 @@ from collections import deque
 from langchain_core.messages import AIMessage
 from langchain_core.tools import tool
 
-from app import main, subagent
-from app.harness import runtime
+from app import main
+from app.agent.runtime import runtime
+from app.agent.subagents import runner as subagent
 
 
 class _FakeParentCtx:

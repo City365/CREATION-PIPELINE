@@ -2,12 +2,13 @@
 
 循环判定口径：同一工具 + 完全相同的参数，连续 5 次才算循环；参数不同属于正常迭代。
 """
+
 import asyncio
 import json
 
 from langchain_core.messages import ToolMessage
 
-from app.tool_guard import ToolGuard
+from app.agent.tools.tool_guard import ToolGuard
 
 
 class Request:
@@ -25,6 +26,7 @@ def run(guard, name, args, payload='{"ok": true}', calls=None):
         if calls is not None:
             calls.append(name)
         return message(payload)
+
     return asyncio.run(guard.awrap_tool_call(Request(name, args), handler))
 
 
@@ -114,7 +116,11 @@ def test_generate_then_copy_alternating_is_not_a_loop():
     calls = []
     for index in range(8):
         name = 'generate_image' if index % 2 == 0 else 'copy_file'
-        args = {'prompt': '镜头' + str(index)} if name == 'generate_image' else {'src': 'a' + str(index), 'dst': 'b' + str(index)}
+        args = (
+            {'prompt': '镜头' + str(index)}
+            if name == 'generate_image'
+            else {'src': 'a' + str(index), 'dst': 'b' + str(index)}
+        )
         out = run(guard, name, args, calls=calls)
         assert json.loads(out.content) == {'ok': True}, name + ' 第 ' + str(index) + ' 步被误拦'
     assert guard.summary()['repeat_blocks'] == 0
@@ -130,7 +136,8 @@ def test_failed_results_are_not_cached():
 
 def test_long_output_is_spilled_not_dropped(tmp_path, monkeypatch):
     """超长输出落盘回读，不再一截了之：后半截模型必须拿得回来。"""
-    from app import spill
+    from app.agent.tools import spill
+
     monkeypatch.setattr(spill, 'ROOT', tmp_path / 'spills')
     guard = ToolGuard(max_output=2000, project='p', run_id='r')
     out = run(guard, 'read_file', {'path': 'big.txt'}, payload='x' * 9000)
@@ -149,7 +156,8 @@ def test_long_output_is_spilled_not_dropped(tmp_path, monkeypatch):
 
 
 def test_short_output_is_left_untouched(tmp_path, monkeypatch):
-    from app import spill
+    from app.agent.tools import spill
+
     monkeypatch.setattr(spill, 'ROOT', tmp_path / 'spills')
     guard = ToolGuard(max_output=2000, project='p', run_id='r')
     out = run(guard, 'read_file', {'path': 'small.txt'}, payload='{"ok": true}')

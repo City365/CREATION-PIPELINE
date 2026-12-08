@@ -1,14 +1,16 @@
 """跨轮目标：一条会话里持续存在的「正在做的事」。"""
+
 import json
 
 import pytest
 
-from app import goal, store
+from app.persistence import engine as _db_engine
+from app.services.sessions import goal
 
 
 @pytest.fixture(autouse=True)
 def isolated_db(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, 'DB', tmp_path / 'goal.db')
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'goal.db')
     return tmp_path
 
 
@@ -109,11 +111,13 @@ HEADERS = {'X-Project-Id': 'goal-run'}
 
 
 def test_goal_reaches_the_system_prompt_of_the_next_turn(tmp_path, monkeypatch):
-    from fastapi.testclient import TestClient
     from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
     from app import main
 
-    monkeypatch.setattr(store, 'DB', tmp_path / 'goalrun.db')
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'goalrun.db')
     main.locks.clear()
     main.LIVE_RUNS.clear()
     main.RUN_EVENTS.clear()
@@ -133,25 +137,24 @@ def test_goal_reaches_the_system_prompt_of_the_next_turn(tmp_path, monkeypatch):
     monkeypatch.setattr(main, 'create_agent', create)
 
     client = TestClient(main.app)
-    client.put('/agent/sessions/g1', headers=HEADERS,
-               json={'id': 'g1', 'title': '目标', 'updated': 1, 'messages': []})
-    assert client.post('/agent/chat', headers=HEADERS,
-                       json={'session_id': 'g1', 'text': '你好'}).status_code == 200
+    client.put('/agent/sessions/g1', headers=HEADERS, json={'id': 'g1', 'title': '目标', 'updated': 1, 'messages': []})
+    assert client.post('/agent/chat', headers=HEADERS, json={'session_id': 'g1', 'text': '你好'}).status_code == 200
     assert '【跨轮目标】' not in prompts[0]
 
     goal.open_goal('goal-run', 'g1', '把这本书做成 24 集短剧')
-    assert client.post('/agent/chat', headers=HEADERS,
-                       json={'session_id': 'g1', 'text': '继续'}).status_code == 200
+    assert client.post('/agent/chat', headers=HEADERS, json={'session_id': 'g1', 'text': '继续'}).status_code == 200
     assert '【跨轮目标】' in prompts[1]
     assert '把这本书做成 24 集短剧' in prompts[1]
 
 
 def test_receipt_carries_the_goal(tmp_path, monkeypatch):
-    from fastapi.testclient import TestClient
     from types import SimpleNamespace
+
+    from fastapi.testclient import TestClient
+
     from app import main
 
-    monkeypatch.setattr(store, 'DB', tmp_path / 'goalrc.db')
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'goalrc.db')
     main.locks.clear()
     main.LIVE_RUNS.clear()
     main.RUN_EVENTS.clear()
@@ -165,8 +168,7 @@ def test_receipt_carries_the_goal(tmp_path, monkeypatch):
     monkeypatch.setattr(main, 'create_agent', lambda **kwargs: Graph())
 
     client = TestClient(main.app)
-    client.put('/agent/sessions/g2', headers=HEADERS,
-               json={'id': 'g2', 'title': '目标', 'updated': 1, 'messages': []})
+    client.put('/agent/sessions/g2', headers=HEADERS, json={'id': 'g2', 'title': '目标', 'updated': 1, 'messages': []})
     goal.open_goal('goal-run', 'g2', '把这本书做成 24 集短剧')
     response = client.post('/agent/chat', headers=HEADERS, json={'session_id': 'g2', 'text': '继续'})
     events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]

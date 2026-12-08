@@ -4,15 +4,18 @@ import zipfile
 import pytest
 from fastapi.testclient import TestClient
 
-from app import main, skill_library, store, workspace
+from app import main
+from app.agent.skills import skill_library
+from app.persistence import engine as _db_engine
+from app.services.workspace import files as workspace
 
 
 def make_skill(root, name, description='', body='# 技能\n\n步骤一。'):
     folder = root / name
     (folder / 'references').mkdir(parents=True, exist_ok=True)
     (folder / 'SKILL.md').write_text(
-        '---\nname: ' + name + '\ndescription: ' + description + '\n---\n\n' + body,
-        encoding='utf-8')
+        '---\nname: ' + name + '\ndescription: ' + description + '\n---\n\n' + body, encoding='utf-8'
+    )
     (folder / 'references' / 'format.md').write_text('格式说明。', encoding='utf-8')
     return folder
 
@@ -39,7 +42,7 @@ def test_scan_composes_skill_md_and_references(tmp_path, monkeypatch):
 
 
 def test_library_skills_are_visible_in_every_project(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, 'DB', tmp_path / 'db.sqlite')
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'db.sqlite')
     monkeypatch.setattr(skill_library, 'ROOT', tmp_path / 'lib')
     make_skill(tmp_path / 'lib', '全局技能')
     assert [item['name'] for item in workspace.plugins('p1', 'skill')] == ['全局技能']
@@ -61,12 +64,14 @@ def test_write_rename_and_delete(tmp_path, monkeypatch):
 
 def test_zip_upload_uses_folder_and_blocks_traversal(tmp_path, monkeypatch):
     monkeypatch.setattr(skill_library, 'ROOT', tmp_path / 'lib')
-    data = zip_bytes([
-        ('shotlist/SKILL.md', '---\nname: shotlist\ndescription: 测试包\n---\n\n# 包内技能\n正文'),
-        ('shotlist/references/a.md', '附件内容'),
-        ('../evil.txt', 'bad'),
-        ('__MACOSX/junk.txt', 'junk'),
-    ])
+    data = zip_bytes(
+        [
+            ('shotlist/SKILL.md', '---\nname: shotlist\ndescription: 测试包\n---\n\n# 包内技能\n正文'),
+            ('shotlist/references/a.md', '附件内容'),
+            ('../evil.txt', 'bad'),
+            ('__MACOSX/junk.txt', 'junk'),
+        ]
+    )
     item = skill_library.save_zip('导入技能', data)
     assert item['name'] == '导入技能'
     folder = tmp_path / 'lib' / '导入技能'
@@ -81,8 +86,12 @@ def test_zip_upload_uses_folder_and_blocks_traversal(tmp_path, monkeypatch):
 
 def test_migrate_database_item_to_folder(tmp_path, monkeypatch):
     monkeypatch.setattr(skill_library, 'ROOT', tmp_path / 'lib')
-    item = {'kind': 'skill', 'name': '旧技能', 'description': '旧描述',
-            'config': {'instructions': '正文', 'files': [{'path': 'references/x.md', 'content': '附件'}]}}
+    item = {
+        'kind': 'skill',
+        'name': '旧技能',
+        'description': '旧描述',
+        'config': {'instructions': '正文', 'files': [{'path': 'references/x.md', 'content': '附件'}]},
+    }
     assert skill_library.migrate_item(item) == 'created'
     assert (tmp_path / 'lib' / '旧技能' / 'references' / 'x.md').is_file()
     assert skill_library.migrate_item(item) == 'exists'
@@ -104,19 +113,33 @@ def test_nested_examples_and_scripts_stay_out_of_composed_text(tmp_path, monkeyp
 
 
 def test_plugin_api_reads_and_writes_the_folder(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, 'DB', tmp_path / 'db.sqlite')
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'db.sqlite')
     monkeypatch.setattr(skill_library, 'ROOT', tmp_path / 'lib')
     main.locks.clear()
     client = TestClient(main.app)
     headers = {'X-Project-Id': 'p1'}
-    created = client.post('/agent/plugins', headers=headers, json={
-        'kind': 'skill', 'name': '接口技能', 'description': 'd',
-        'config': {'mode': 'text', 'instructions': '内容'}}).json()
+    created = client.post(
+        '/agent/plugins',
+        headers=headers,
+        json={
+            'kind': 'skill',
+            'name': '接口技能',
+            'description': 'd',
+            'config': {'mode': 'text', 'instructions': '内容'},
+        },
+    ).json()
     assert created['id'] == 'dir:接口技能'
     assert (tmp_path / 'lib' / '接口技能' / 'SKILL.md').is_file()
-    updated = client.put('/agent/plugins/dir:接口技能', headers=headers, json={
-        'kind': 'skill', 'name': '接口技能', 'description': 'd2',
-        'config': {'mode': 'text', 'instructions': '新内容'}}).json()
+    updated = client.put(
+        '/agent/plugins/dir:接口技能',
+        headers=headers,
+        json={
+            'kind': 'skill',
+            'name': '接口技能',
+            'description': 'd2',
+            'config': {'mode': 'text', 'instructions': '新内容'},
+        },
+    ).json()
     assert '新内容' in updated['config']['instructions']
     assert client.delete('/agent/plugins/dir:接口技能', headers=headers).status_code == 200
     assert not (tmp_path / 'lib' / '接口技能').exists()

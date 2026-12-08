@@ -4,7 +4,10 @@ import sqlite3
 
 from fastapi.testclient import TestClient
 
-from app import create_tools, fs_tools, main, project_files, validators, workspace_catalog
+from app import main
+from app.agent.tools import create_tools, fs_tools, validators
+from app.persistence import workspace_catalog
+from app.services.workspace import project_files
 
 
 def test_validate_prompt_file_checks_tags_and_placeholders():
@@ -135,7 +138,7 @@ def test_catalog_versions_and_rollback_api(tmp_path, monkeypatch):
     monkeypatch.setattr(project_files, 'project_root', lambda pid: tmp_path)
 
     doc_v1 = workspace_catalog.write_document(project_id, tmp_path, '剧本/EP001.md', '第一版正文', actor='agent')
-    doc_v2 = workspace_catalog.write_document(project_id, tmp_path, '剧本/EP001.md', '第二版改写', actor='agent')
+    workspace_catalog.write_document(project_id, tmp_path, '剧本/EP001.md', '第二版改写', actor='agent')
     doc_v3 = workspace_catalog.write_document(project_id, tmp_path, '剧本/EP001.md', '第三版改坏了', actor='agent')
     fid = doc_v1['file_id']
     assert doc_v3['version'] == 3

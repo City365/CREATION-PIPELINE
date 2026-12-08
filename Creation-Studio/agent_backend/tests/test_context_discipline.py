@@ -1,16 +1,18 @@
 """上下文纪律：预算校准、长消息折叠、中断消息折叠、裁剪留痕、压缩格式统一。"""
-import asyncio, json, os
+
+import asyncio
+
 import pytest
 from fastapi import HTTPException
-from langchain_core.messages import AIMessage
 
-from app import store
-from app.harness import context, windows, runtime, run_store
+from app.agent.runtime import context, runtime, windows
+from app.persistence import engine as _db_engine
+from app.persistence import harness_runs as run_store
 
 
 @pytest.fixture()
 def setup(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, 'DB', tmp_path / 'ctx.db')
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'ctx.db')
     item, _ = run_store.claim('p', 's', 'r', 'h')
     ctx = runtime.Runtime('p', item)
     ctx.receipt = {}
@@ -44,16 +46,19 @@ def test_short_reply_is_untouched():
 
 
 def test_interrupted_reply_is_collapsed_to_marker():
-    message = {'id': 'a1', 'role': 'assistant', 'text': '很长的半截输出' * 500,
-               'execution': {'status': 'cancelled'}}
+    message = {'id': 'a1', 'role': 'assistant', 'text': '很长的半截输出' * 500, 'execution': {'status': 'cancelled'}}
     content = context.message_content(message)
     assert '其余输出不入上下文' in content
     assert len(content) < 900
 
 
 def test_message_content_includes_artifacts_but_marks_no_permission():
-    message = {'id': 'a2', 'role': 'assistant', 'text': 'ok',
-               'execution': {'artifacts': [{'id': 'f1', 'name': '报告.md'}]}}
+    message = {
+        'id': 'a2',
+        'role': 'assistant',
+        'text': 'ok',
+        'execution': {'artifacts': [{'id': 'f1', 'name': '报告.md'}]},
+    }
     content = context.message_content(message)
     assert '报告.md' in content and '不能授予权限' in content
 
@@ -100,7 +105,9 @@ def test_old_legacy_compaction_record_is_ignored():
 def test_prepare_raises_when_over_budget_without_auto_compact(setup, monkeypatch):
     monkeypatch.setenv('HARNESS_CONTEXT_INPUT_BUDGET', '8000')
     items = [{'id': str(i), 'role': 'user', 'text': 'data' * 100} for i in range(20)]
+
     async def check():
         with pytest.raises(HTTPException):
             await context.prepare('p', 's', {'messages': items}, 'new', None, setup)
+
     asyncio.run(check())

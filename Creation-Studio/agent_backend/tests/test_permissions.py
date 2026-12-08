@@ -1,12 +1,13 @@
 """三档权限：路径守卫、命令硬阻断、文件工具的实际行为。"""
+
 import json
 import os
 from pathlib import Path
 
 import pytest
 
-from app import permissions as perms
-from app.fs_tools import build_local_tools
+from app.agent.permissions import policy as perms
+from app.agent.tools.fs_tools import build_local_tools
 
 
 @pytest.fixture()
@@ -114,17 +115,20 @@ def test_overwrite_creates_backup_and_delete_parks(roots):
     assert Path(deleted['backup']).exists()
 
 
-@pytest.mark.parametrize('command', [
-    'format D: /q',
-    'diskpart',
-    'shutdown /s /t 0',
-    'reg delete HKLM\\Software\\Foo /f',
-    'vssadmin delete shadows /all /quiet',
-    'powershell -enc ZQBjAGgAbwA=',
-    'net user hacker P@ss /add',
-    'remove-item -recurse -force C:\\',
-    'bcdedit /set testsigning on',
-])
+@pytest.mark.parametrize(
+    'command',
+    [
+        'format D: /q',
+        'diskpart',
+        'shutdown /s /t 0',
+        'reg delete HKLM\\Software\\Foo /f',
+        'vssadmin delete shadows /all /quiet',
+        'powershell -enc ZQBjAGgAbwA=',
+        'net user hacker P@ss /add',
+        'remove-item -recurse -force C:\\',
+        'bcdedit /set testsigning on',
+    ],
+)
 def test_dangerous_commands_blocked_in_every_mode(roots, command):
     for mode in perms.MODE_ORDER:
         tools = tools_for(mode)
@@ -161,19 +165,27 @@ def test_permission_tool_reports_roots(roots):
 
 
 def test_project_multiple_roots_are_scoped_and_resolved(tmp_path, monkeypatch):
-    from app import create_tools
+    from app.agent.tools import create_tools
+
     a, b, outside = [tmp_path / name for name in ('primary', 'extra', 'outside')]
-    for p in (a, b, outside): p.mkdir()
+    for p in (a, b, outside):
+        p.mkdir()
     monkeypatch.setattr(perms, '_PROJECT_DIR_CACHE', {})
     monkeypatch.setattr(perms, '_PROJECT_SOURCE_CACHE', {})
     monkeypatch.setattr(perms, 'settings_roots', lambda: [])
-    monkeypatch.setattr(create_tools, '_http', lambda *args, **kwargs: [
-        {'id': 'multi', 'dir': str(a), 'sourceFolders': [str(a), str(b)]},
-        {'id': 'other', 'dir': str(outside), 'sourceFolders': [str(outside)]}])
+    monkeypatch.setattr(
+        create_tools,
+        '_http',
+        lambda *args, **kwargs: [
+            {'id': 'multi', 'dir': str(a), 'sourceFolders': [str(a), str(b)]},
+            {'id': 'other', 'dir': str(outside), 'sourceFolders': [str(outside)]},
+        ],
+    )
     roots = perms.allowed_roots('multi')
     assert a.resolve() in roots and b.resolve() in roots
     assert perms.resolve_path(str(b / 'output.txt'), roots, 'workspace') == b / 'output.txt'
-    with pytest.raises(PermissionError): perms.resolve_path(str(outside / 'x.txt'), roots, 'workspace')
+    with pytest.raises(PermissionError):
+        perms.resolve_path(str(outside / 'x.txt'), roots, 'workspace')
     other = perms.allowed_roots('other')
     assert b.resolve() not in other and a.resolve() not in other
     assert perms.resolve_path(str(outside / 'x.txt'), roots, 'full') == outside / 'x.txt'

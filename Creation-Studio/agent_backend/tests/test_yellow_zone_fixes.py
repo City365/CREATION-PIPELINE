@@ -1,4 +1,5 @@
 """黄区优化回归测试：只读工具并发、写盘工具串行、上游 400 超限自动压缩重试。"""
+
 import asyncio
 import time
 from types import SimpleNamespace
@@ -7,14 +8,15 @@ import pytest
 from langchain_core.messages import ToolMessage
 from langchain_core.tools import tool
 
-from app import store
-from app.harness import run_store, runtime
-from app.harness.tool_gateway import ToolGateway
+from app.agent.runtime import runtime
+from app.agent.runtime.tool_gateway import ToolGateway
+from app.persistence import engine as _db_engine
+from app.persistence import harness_runs as run_store
 
 
 @pytest.fixture()
 def ctx(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, 'DB', tmp_path / 'yellow.db')
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'yellow.db')
     item, _ = run_store.claim('p', 's', 'r1', 'h')
     c = runtime.Runtime('p', item)
     c.receipt = {}
@@ -42,7 +44,9 @@ def test_tool_gateway_runs_readonly_tools_concurrently(ctx):
     async def run():
         started = time.monotonic()
         reqs = [
-            SimpleNamespace(tool_call={'name': 'read_file', 'args': {'path': f'f{i}.md'}, 'id': f'c{i}'}, tool=read_file)
+            SimpleNamespace(
+                tool_call={'name': 'read_file', 'args': {'path': f'f{i}.md'}, 'id': f'c{i}'}, tool=read_file
+            )
             for i in range(3)
         ]
         results = await asyncio.gather(*(gateway.awrap_tool_call(r, handler) for r in reqs))
@@ -75,7 +79,10 @@ def test_tool_gateway_keeps_write_tools_strictly_serialized(ctx):
 
     async def run():
         reqs = [
-            SimpleNamespace(tool_call={'name': 'write_file', 'args': {'path': f'w{i}.md', 'content': 'x'}, 'id': f'w{i}'}, tool=write_file)
+            SimpleNamespace(
+                tool_call={'name': 'write_file', 'args': {'path': f'w{i}.md', 'content': 'x'}, 'id': f'w{i}'},
+                tool=write_file,
+            )
             for i in range(2)
         ]
         return await asyncio.gather(*(gateway.awrap_tool_call(r, handler) for r in reqs))
@@ -88,9 +95,10 @@ def test_tool_gateway_keeps_write_tools_strictly_serialized(ctx):
 def test_upstream_400_overflow_auto_compacts_and_retries_once(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
     from langchain_core.messages import AIMessage
+
     from app import main
 
-    monkeypatch.setattr(store, 'DB', tmp_path / 'overflow.db')
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'overflow.db')
     main.locks.clear()
     main.LIVE_RUNS.clear()
     main.RUN_EVENTS.clear()
@@ -99,8 +107,10 @@ def test_upstream_400_overflow_auto_compacts_and_retries_once(tmp_path, monkeypa
 
     class FakeModel:
         async def ainvoke(self, request):
-            return AIMessage(content='压缩摘要：保留了前两轮目标与设定。',
-                             usage_metadata={'input_tokens': 20, 'output_tokens': 12, 'total_tokens': 32})
+            return AIMessage(
+                content='压缩摘要：保留了前两轮目标与设定。',
+                usage_metadata={'input_tokens': 20, 'output_tokens': 12, 'total_tokens': 32},
+            )
 
     class BadRequestError(Exception):
         status_code = 400
@@ -124,8 +134,9 @@ def test_upstream_400_overflow_auto_compacts_and_retries_once(tmp_path, monkeypa
         {'id': 'u1', 'role': 'user', 'text': '历史消息一：' + ('很长的设定内容' * 200)},
         {'id': 'a1', 'role': 'assistant', 'text': '历史回复一：' + ('很长的分析内容' * 200)},
     ]
-    client.put('/agent/sessions/s1', headers=headers,
-               json={'id': 's1', 'title': 'overflow', 'updated': 1, 'messages': prior})
+    client.put(
+        '/agent/sessions/s1', headers=headers, json={'id': 's1', 'title': 'overflow', 'updated': 1, 'messages': prior}
+    )
     res = client.post('/agent/chat', headers=headers, json={'session_id': 's1', 'text': '请继续下一集'})
     assert res.status_code == 200
     assert '压缩后已顺利完成回复。' in res.text
@@ -164,7 +175,9 @@ def test_gate_lock_emits_single_decision_card_under_concurrent_budget_hit(ctx):
 
     async def run():
         reqs = [
-            SimpleNamespace(tool_call={'name': 'read_file', 'args': {'path': f'f{i}.md'}, 'id': f'c{i}'}, tool=read_file)
+            SimpleNamespace(
+                tool_call={'name': 'read_file', 'args': {'path': f'f{i}.md'}, 'id': f'c{i}'}, tool=read_file
+            )
             for i in range(3)
         ]
         tasks = [asyncio.create_task(gateway.awrap_tool_call(r, handler)) for r in reqs]
@@ -183,5 +196,3 @@ def test_gate_lock_emits_single_decision_card_under_concurrent_budget_hit(ctx):
     outcomes = asyncio.run(run())
     assert len(emitted_cards) == 1
     assert any(isinstance(o, ToolMessage) for o in outcomes)
-
-

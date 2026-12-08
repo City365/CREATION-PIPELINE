@@ -9,6 +9,9 @@ from contextlib import closing, contextmanager
 
 from fastapi import HTTPException
 
+from app.core import storage as core_storage
+from app.persistence.schema import CATALOG_FILE_VERSIONS_SCHEMA
+
 
 def address(root, relative, *, internal=False):
     parts = str(relative).replace(chr(92), '/').split('/')
@@ -39,9 +42,7 @@ def connection(project, root, *, write=False):
         return
     for suffix in ('-wal', '-shm', '-journal'):
         address(root, '.workspace/catalog.sqlite' + suffix, internal=True)
-    with closing(
-        sqlite3.connect(file.as_uri() + ('?mode=rw' if write else '?mode=ro'), uri=True, timeout=5)
-    ) as db:
+    with closing(sqlite3.connect(file.as_uri() + ('?mode=rw' if write else '?mode=ro'), uri=True, timeout=5)) as db:
         db.row_factory = sqlite3.Row
         meta = db.execute('SELECT project_id,schema_version FROM meta').fetchone()
         if not meta or (meta['project_id'], meta['schema_version']) != (project, 1):
@@ -98,8 +99,6 @@ def register(project, root, relative, data):
 
 
 def write_document(project, root, relative, text, *, actor='oneclick'):
-    from app import project_files
-
     target = address(root, relative)
     data = text.encode('utf-8')
     previous = None
@@ -119,18 +118,14 @@ def write_document(project, root, relative, text, *, actor='oneclick'):
                     raise HTTPException(409, '项目文档已在外部修改，请先核对')
                 archive = address(
                     root,
-                    f".workspace/版本/{prior['file_id']}/{prior['version']}-{target.name}",
+                    f'.workspace/版本/{prior["file_id"]}/{prior["version"]}-{target.name}',
                     internal=True,
                 )
                 if archive.exists() and archive.read_bytes() != previous:
                     raise HTTPException(409, '正式文档历史版本内容冲突')
                 if not archive.exists():
-                    project_files.atomic(archive, previous)
-                db.execute(
-                    'CREATE TABLE IF NOT EXISTS file_versions ('
-                    'file_id TEXT,version INTEGER,relative_path TEXT NOT NULL,digest TEXT NOT NULL,'
-                    'PRIMARY KEY(file_id,version))'
-                )
+                    core_storage.atomic_write(archive, previous)
+                db.execute(CATALOG_FILE_VERSIONS_SCHEMA)
                 db.execute(
                     'INSERT OR IGNORE INTO file_versions VALUES (?,?,?,?)',
                     (
@@ -142,7 +137,7 @@ def write_document(project, root, relative, text, *, actor='oneclick'):
                 )
             elif prior:
                 raise HTTPException(409, '索引中的正式文档已丢失')
-            project_files.atomic(target, data)
+            core_storage.atomic_write(target, data)
             changed = True
             return record(db, relative, data, actor, prior)
     except Exception:
@@ -150,7 +145,7 @@ def write_document(project, root, relative, text, *, actor='oneclick'):
             if previous is None:
                 target.unlink(missing_ok=True)
             else:
-                project_files.atomic(target, previous)
+                core_storage.atomic_write(target, previous)
         raise
 
 
@@ -158,9 +153,7 @@ def versions(project, root, file_id):
     with connection(project, root) as db:
         if (
             db is None
-            or not db.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_versions'"
-            ).fetchone()
+            or not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='file_versions'").fetchone()
         ):
             return []
         return [

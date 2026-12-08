@@ -1,4 +1,5 @@
 """第一批升级测试：find_files / grep_files / catalog 安全删改 / fs_tools 证据链 / 子智能体守卫。"""
+
 import json
 import os
 import sqlite3
@@ -6,9 +7,12 @@ from pathlib import Path
 
 import pytest
 
-from app import permissions as perms, project_files, workspace_catalog
-from app.fs_tools import build_local_tools
-from app.harness import registry
+from app.agent.permissions import policy as perms
+from app.agent.runtime import registry
+from app.agent.tools.fs_tools import build_local_tools
+from app.persistence import engine as _db_engine
+from app.persistence import workspace_catalog
+from app.services.workspace import project_files
 
 
 def _invoke(tools, name, **kwargs):
@@ -37,8 +41,12 @@ def _init_catalog(project_id, root):
     with sqlite3.connect(db_path) as db:
         db.execute('CREATE TABLE meta (project_id TEXT, schema_version INTEGER)')
         db.execute('INSERT INTO meta VALUES (?, 1)', (project_id,))
-        db.execute('CREATE TABLE files (file_id TEXT PRIMARY KEY, relative_path TEXT UNIQUE, digest TEXT, size INTEGER, version INTEGER, updated_at INTEGER)')
-        db.execute('CREATE TABLE file_operations (op_id TEXT PRIMARY KEY, op TEXT, file_id TEXT, relative_path TEXT, actor TEXT, at INTEGER)')
+        db.execute(
+            'CREATE TABLE files (file_id TEXT PRIMARY KEY, relative_path TEXT UNIQUE, digest TEXT, size INTEGER, version INTEGER, updated_at INTEGER)'
+        )
+        db.execute(
+            'CREATE TABLE file_operations (op_id TEXT PRIMARY KEY, op TEXT, file_id TEXT, relative_path TEXT, actor TEXT, at INTEGER)'
+        )
         db.commit()
 
 
@@ -62,7 +70,9 @@ def test_find_files_and_grep_files_and_boundary(proj_env):
 
     grepped = _invoke(ro, 'grep_files', query='林清栀', path=str(project))
     assert grepped['ok'] is True and grepped['count'] == 2
-    assert all('.workspace' not in m['relative_path'] and 'bin.dat' not in m['relative_path'] for m in grepped['matches'])
+    assert all(
+        '.workspace' not in m['relative_path'] and 'bin.dat' not in m['relative_path'] for m in grepped['matches']
+    )
 
     # glob + regex
     md_only = _invoke(ro, 'grep_files', query=r'第\d场', path=str(project), glob='*.md', regex=True)
@@ -104,7 +114,7 @@ def test_delete_file_protects_catalog_managed_docs_and_system_dirs(proj_env, mon
 
 
 def test_fs_tools_register_source_id_for_record_step_result(proj_env):
-    from app.task_tools import build_task_tools
+    from app.agent.tools.task_tools import build_task_tools
 
     project, _, _ = proj_env
     doc = project / 'ep1.md'
@@ -113,11 +123,17 @@ def test_fs_tools_register_source_id_for_record_step_result(proj_env):
     receipt = {'steps': [], 'plan': None, 'artifacts': []}
     sources = {}
     task_tools = {t.name: t for t in build_task_tools(receipt, '检查剧本', lambda e: None, sources)}
-    fs_tools = {t.name: t for t in build_local_tools(project='', session_id='s1', mode='workspace', available_sources=sources)}
+    fs_tools = {
+        t.name: t for t in build_local_tools(project='', session_id='s1', mode='workspace', available_sources=sources)
+    }
 
     # 建计划
-    plan_res = _invoke(task_tools, 'create_task_plan', goal='检查并改稿',
-                       steps=[{'id': 's1', 'title': '读取与改稿', 'purpose': '核对剧本'}])
+    plan_res = _invoke(
+        task_tools,
+        'create_task_plan',
+        goal='检查并改稿',
+        steps=[{'id': 's1', 'title': '读取与改稿', 'purpose': '核对剧本'}],
+    )
     assert plan_res['ok'] is True
 
     # read_file / grep_files / edit_file 都返回合法 source_id
@@ -129,21 +145,29 @@ def test_fs_tools_register_source_id_for_record_step_result(proj_env):
     assert e['ok'] and e.get('source_id', '').startswith('file:')
 
     # 直接拿 read_file 返回的 source_id 调 record_step_result 必须成功通过证据校验
-    step_res = _invoke(task_tools, 'record_step_result', step_id='s1', output='已完成剧本修订',
-                       source_ids=[r['source_id'], e['source_id']])
+    step_res = _invoke(
+        task_tools,
+        'record_step_result',
+        step_id='s1',
+        output='已完成剧本修订',
+        source_ids=[r['source_id'], e['source_id']],
+    )
     assert step_res['ok'] is True and step_res['status'] == 'completed'
 
 
 def test_subagent_mounts_tool_gateway_and_cascades_parent_cancel(tmp_path, monkeypatch):
     import asyncio
-    from types import SimpleNamespace
+
     from langchain_core.messages import AIMessage
     from langchain_core.tools import tool as make_tool
-    from app import store, subagent
-    from app.harness import run_store, runtime
-    from app.harness.tool_gateway import ToolGateway
 
-    monkeypatch.setattr(store, 'DB', tmp_path / 'sub_guard.db')
+    from app.agent.runtime import runtime
+    from app.agent.runtime.tool_gateway import ToolGateway
+    from app.agent.subagents import runner as subagent
+    from app.persistence import conversations as store
+    from app.persistence import harness_runs as run_store
+
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'sub_guard.db')
 
     def read_file(path: str) -> dict:
         """stub"""
@@ -156,11 +180,17 @@ def test_subagent_mounts_tool_gateway_and_cascades_parent_cancel(tmp_path, monke
         async def ainvoke(self, payload):
             return {'messages': [AIMessage(content='子任务完成')]}
 
-    res = asyncio.run(subagent.execute(
-        project='p', parent_run_id='parent-1', task='查文件', model=object(),
-        tools=[rf_tool], system_prompt='你是助手',
-        create_agent=lambda **kw: (captured.update(kw), QuickGraph())[1],
-    ))
+    res = asyncio.run(
+        subagent.execute(
+            project='p',
+            parent_run_id='parent-1',
+            task='查文件',
+            model=object(),
+            tools=[rf_tool],
+            system_prompt='你是助手',
+            create_agent=lambda **kw: (captured.update(kw), QuickGraph())[1],
+        )
+    )
     assert res['ok'] is True
     assert any(isinstance(m, ToolGateway) for m in captured['middleware'])
 
@@ -173,8 +203,12 @@ def test_subagent_mounts_tool_gateway_and_cascades_parent_cancel(tmp_path, monke
         token = runtime.current.set(parent_ctx)
         try:
             return await subagent.execute(
-                project='p', parent_run_id=parent_ctx.run_id, task='耗时任务', model=object(),
-                tools=[rf_tool], system_prompt='你是助手',
+                project='p',
+                parent_run_id=parent_ctx.run_id,
+                task='耗时任务',
+                model=object(),
+                tools=[rf_tool],
+                system_prompt='你是助手',
                 create_agent=lambda **kw: QuickGraph(),
             )
         finally:
@@ -183,5 +217,3 @@ def test_subagent_mounts_tool_gateway_and_cascades_parent_cancel(tmp_path, monke
     cancelled = asyncio.run(run_with_cancelled_parent())
     assert cancelled['ok'] is False and 'user_cancelled' in cancelled['error']
     assert store.get_run('p', cancelled['run_id'])['status'] == 'cancelled'
-
-

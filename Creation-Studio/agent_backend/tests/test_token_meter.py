@@ -3,17 +3,19 @@
 对齐 DSH `dsh-token-meter` 的口径——「只有每次参与的尝试都报告缓存值，
 相应汇总才会出现」。拿部分数据算一个命中率出来，比不显示更糟。
 """
+
 import pytest
 
-from app.harness import run_store
-from app.harness.budget import BudgetLedger
-from app.harness import runtime
+from app.agent.runtime import runtime
+from app.agent.runtime.budget import BudgetLedger
+from app.persistence import engine as _db_engine
+from app.persistence import harness_runs as run_store
 
 
 @pytest.fixture
 def ledger(tmp_path, monkeypatch):
-    from app import store
-    monkeypatch.setattr(store, 'DB', tmp_path / 'meter.db')
+
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'meter.db')
     payload, _ = run_store.claim('p1', 's', 'meter', 'h')
     ctx = runtime.Runtime('p1', payload)
     ctx.receipt = {}
@@ -50,7 +52,7 @@ def test_partial_cache_reporting_yields_no_rate(ledger):
     a = ledger.begin_model()
     ledger.settle(a, usage(input_token_details={'cache_read': 500, 'cache_creation': 0}))
     b = ledger.begin_model()
-    ledger.settle(b, usage())          # 这次没报缓存明细
+    ledger.settle(b, usage())  # 这次没报缓存明细
     snap = ledger.publish()
     assert snap['cache_complete'] is False
     assert snap['cache_hit_rate'] is None, '缺一次就不能出百分比'
@@ -67,8 +69,9 @@ def test_no_usage_means_no_rate(ledger):
 
 def test_zero_input_does_not_divide_by_zero(ledger):
     a = ledger.begin_model()
-    ledger.settle(a, {'input_tokens': 0, 'output_tokens': 0,
-                      'input_token_details': {'cache_read': 0, 'cache_creation': 0}})
+    ledger.settle(
+        a, {'input_tokens': 0, 'output_tokens': 0, 'input_token_details': {'cache_read': 0, 'cache_creation': 0}}
+    )
     assert ledger.publish()['cache_hit_rate'] is None
 
 

@@ -1,6 +1,6 @@
 import pytest
 
-from app import skill_library
+from app.agent.skills import skill_library
 
 
 @pytest.fixture(autouse=True)
@@ -15,16 +15,21 @@ def isolated_skill_library(tmp_path, monkeypatch):
     monkeypatch.setattr(skill_library, 'ROOT', tmp_path / 'skills-library')
     skill_library._CACHE.clear()
 
+
 @pytest.fixture(autouse=True)
-def isolated_project_files(tmp_path,monkeypatch):
-    from app import project_files
+def isolated_project_files(tmp_path, monkeypatch):
+    from app.services.workspace import project_files
+
     def resolve(project):
         from fastapi import HTTPException
-        if not project:raise HTTPException(422,'请先选择项目')
-        point=tmp_path/'projects'/project
-        point.mkdir(parents=True,exist_ok=True)
+
+        if not project:
+            raise HTTPException(422, '请先选择项目')
+        point = tmp_path / 'projects' / project
+        point.mkdir(parents=True, exist_ok=True)
         return point
-    monkeypatch.setattr(project_files,'project_root',resolve)
+
+    monkeypatch.setattr(project_files, 'project_root', resolve)
 
 
 @pytest.fixture(autouse=True)
@@ -39,13 +44,29 @@ def no_live_services(monkeypatch):
     用例（比如内部凭据有没有带出去）自己在函数里 patch urlopen 就会覆盖这里。
     """
     import urllib.request
-    from app.models import factory
+
+    from app.agent.llm import factory
 
     def boom(url, *args, **kwargs):
         target = getattr(url, 'full_url', url)
-        raise AssertionError('测试不允许真实网络请求：' + str(target)
-                             + '（要用就在用例里 monkeypatch urllib.request.urlopen）')
+        raise AssertionError(
+            '测试不允许真实网络请求：' + str(target) + '（要用就在用例里 monkeypatch urllib.request.urlopen）'
+        )
 
     monkeypatch.setattr(urllib.request, 'urlopen', boom)
     monkeypatch.setattr(factory, '_wmd_channels', lambda: [])
 
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    from fastapi.testclient import TestClient
+
+    from app import main
+    from app.persistence import engine as db_engine
+
+    monkeypatch.setattr(db_engine, 'DB', tmp_path / 'chat.db')
+    main.locks.clear()
+    main.LIVE_RUNS.clear()
+    main.RUN_EVENTS.clear()
+    main.RUN_ENDED.clear()
+    return TestClient(main.app)

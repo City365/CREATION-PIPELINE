@@ -1,4 +1,5 @@
 """工作区权限下单条命令提权审批测试：仅本次允许 / 记住安全前缀 / 拒绝不杀主循环 / 高危硬阻断。"""
+
 import asyncio
 import json
 import os
@@ -7,10 +8,12 @@ from types import SimpleNamespace
 import pytest
 from langchain_core.messages import ToolMessage
 
-from app import permissions as perms, store
-from app.fs_tools import build_local_tools
-from app.harness import run_store, runtime
-from app.harness.tool_gateway import ToolGateway
+from app.agent.permissions import policy as perms
+from app.agent.runtime import runtime
+from app.agent.runtime.tool_gateway import ToolGateway
+from app.agent.tools.fs_tools import build_local_tools
+from app.persistence import engine as _db_engine
+from app.persistence import harness_runs as run_store
 
 
 @pytest.fixture()
@@ -19,7 +22,7 @@ def env(tmp_path, monkeypatch):
     workspace = tmp_path / 'workspace'
     project.mkdir()
     workspace.mkdir()
-    monkeypatch.setattr(store, 'DB', tmp_path / 'cmd.db')
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'cmd.db')
     monkeypatch.setenv('AGENT_SETTINGS_PATH', str(tmp_path / 'agent_settings.json'))
     monkeypatch.setenv('WMD_AGENT_WORKSPACE_ROOTS', os.pathsep.join([str(project), str(workspace)]))
     monkeypatch.setattr(perms, 'AGENT_WORKSPACE', workspace)

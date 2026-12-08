@@ -1,16 +1,19 @@
 """摘要面板的分项统计：口径、分项、总量守恒。"""
+
 import json
 from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app import context_report, main, store
+from app import main
+from app.persistence import engine as _db_engine
+from app.services.chat import context_report
 
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, 'DB', tmp_path / 'chat.db')
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'chat.db')
     main.locks.clear()
     main.LIVE_RUNS.clear()
     main.RUN_EVENTS.clear()
@@ -20,21 +23,34 @@ def client(tmp_path, monkeypatch):
 
 def test_tokens_follow_documented_estimator():
     assert context_report.tokens_of('') == 0
-    assert context_report.tokens_of('abcd' * 10) == 10          # ASCII：4 字符 1 token
-    assert context_report.tokens_of('中' * 15) == 10            # 中文：1.5 字符 1 token
+    assert context_report.tokens_of('abcd' * 10) == 10  # ASCII：4 字符 1 token
+    assert context_report.tokens_of('中' * 15) == 10  # 中文：1.5 字符 1 token
     mixed = context_report.tokens_of('abcd中文')
     assert mixed == round(4 / 4 + 2 / 1.5)
 
 
 def test_report_has_fixed_sections_in_order():
     history = [{'role': 'user', 'content': '把小说拆成分集'}]
-    tools = [SimpleNamespace(name='list_dir', description='列目录', args_schema=SimpleNamespace(
-        model_json_schema=lambda: {'type': 'object', 'properties': {'path': {'type': 'string'}}}))]
+    tools = [
+        SimpleNamespace(
+            name='list_dir',
+            description='列目录',
+            args_schema=SimpleNamespace(
+                model_json_schema=lambda: {'type': 'object', 'properties': {'path': {'type': 'string'}}}
+            ),
+        )
+    ]
     report = context_report.build(history, tools, '系统提示词', [{'id': 'novel', 'name': '小说'}], window=100000)
     keys = [item['key'] for item in report['items']]
     assert keys == ['messages', 'tools', 'skills', 'system', 'buffer', 'free']
     assert [item['label'] for item in report['items']] == [
-        'Messages', 'System tools', 'Skills', 'System prompt', 'Autocompact buffer', 'Free space']
+        'Messages',
+        'System tools',
+        'Skills',
+        'System prompt',
+        'Autocompact buffer',
+        'Free space',
+    ]
     assert report['window'] == 100000
     assert report['tool_count'] == 1
     assert report['skill_count'] == 1
@@ -65,8 +81,12 @@ def test_report_is_written_into_execution_receipt(client, monkeypatch):
     monkeypatch.setattr(main, 'create_chat_model', lambda: object())
     monkeypatch.setattr(main, 'create_agent', lambda **kwargs: Graph())
     headers = {'X-Project-Id': 'p1'}
-    assert client.put('/agent/sessions/c1', headers=headers,
-                      json={'id': 'c1', 'title': '测试', 'updated': 1, 'messages': []}).status_code == 200
+    assert (
+        client.put(
+            '/agent/sessions/c1', headers=headers, json={'id': 'c1', 'title': '测试', 'updated': 1, 'messages': []}
+        ).status_code
+        == 200
+    )
     response = client.post('/agent/chat', headers=headers, json={'session_id': 'c1', 'text': '你好'})
     events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
     done = [event for event in events if event['type'] == 'done'][-1]
@@ -83,6 +103,7 @@ def test_report_is_written_into_execution_receipt(client, monkeypatch):
 
 
 # ---- 技能分项：选了技能就不能显示 0 ----
+
 
 def test_skill_material_reads_plugin_record_or_builtin_guidance():
     record = {'id': 'novel-x', 'name': '小说创作', 'content': '技能正文：' * 200}
@@ -103,10 +124,15 @@ def test_skill_run_reports_skills_in_context(client, monkeypatch):
     monkeypatch.setattr(main, 'create_chat_model', lambda: object())
     monkeypatch.setattr(main, 'create_agent', lambda **kwargs: Graph())
     headers = {'X-Project-Id': 'p1'}
-    assert client.put('/agent/sessions/c1', headers=headers,
-                      json={'id': 'c1', 'title': '测试', 'updated': 1, 'messages': []}).status_code == 200
-    response = client.post('/agent/chat', headers=headers,
-                           json={'session_id': 'c1', 'text': '按小说创作技能改这一篇', 'skill': '小说创作'})
+    assert (
+        client.put(
+            '/agent/sessions/c1', headers=headers, json={'id': 'c1', 'title': '测试', 'updated': 1, 'messages': []}
+        ).status_code
+        == 200
+    )
+    response = client.post(
+        '/agent/chat', headers=headers, json={'session_id': 'c1', 'text': '按小说创作技能改这一篇', 'skill': '小说创作'}
+    )
     events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]
     start = [event for event in events if event['type'] == 'start'][0]
     report = start['execution']['context']['report']

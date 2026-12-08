@@ -1,16 +1,15 @@
 """应用包分层：框架层只提供契约，应用层提供领域文案。"""
+
 import pytest
 
-from app import app_packs
-from app.chat_policy import build, system_prompt
+from app.agent import app_packs
+from app.agent.prompts.chat_policy import build, system_prompt
 
 # 应用层标记词：出现在创作台 pack 里，不应出现在框架层文案中
-DOMAIN_MARKS = ['GenUI', 'AsyncImage', 'target_path', 'ask_choice', '素材', '分镜',
-                '剧本', '小说', '出图', '集数']
+DOMAIN_MARKS = ['GenUI', 'AsyncImage', 'target_path', 'ask_choice', '素材', '分镜', '剧本', '小说', '出图', '集数']
 
 # 框架层禁用词：含义本身就绑定了领域（「素材」在身份段里是中性泛指，不在此列）
-FRAMEWORK_FORBIDDEN = ['GenUI', 'AsyncImage', 'target_path', 'ask_choice',
-                       '出图', '分镜', '集数', '剧本', '小说']
+FRAMEWORK_FORBIDDEN = ['GenUI', 'AsyncImage', 'target_path', 'ask_choice', '出图', '分镜', '集数', '剧本', '小说']
 
 
 def test_two_packs_registered_and_default_is_creation_studio(monkeypatch):
@@ -64,7 +63,8 @@ def test_disabling_a_policy_removes_only_that_text(monkeypatch):
 
 def test_framework_module_has_no_application_words():
     """框架层文案不得出现领域词——这是分层的硬约束。"""
-    from app.app_packs import framework
+    from app.agent.app_packs import framework
+
     for name in ('IDENTITY', 'SUPPLEMENT'):
         text = getattr(framework, name)
         for mark in FRAMEWORK_FORBIDDEN:
@@ -74,10 +74,10 @@ def test_framework_module_has_no_application_words():
 def test_chat_policy_source_has_no_application_words():
     """组装器本身不该写死领域词（只有 pack 里允许）。"""
     import pathlib
-    src = pathlib.Path(__file__).resolve().parents[1] / 'app' / 'chat_policy.py'
+
+    src = pathlib.Path(__file__).resolve().parents[1] / 'app' / 'agent' / 'prompts' / 'chat_policy.py'
     text = src.read_text(encoding='utf-8')
-    code = '\n'.join(line for line in text.splitlines()
-                     if not line.strip().startswith('#'))
+    code = '\n'.join(line for line in text.splitlines() if not line.strip().startswith('#'))
     body = code.split('"""', 2)[-1] if code.count('"""') >= 2 else code
     for mark in FRAMEWORK_FORBIDDEN:
         assert mark not in body, 'chat_policy.py 里仍写死了应用层词：' + mark

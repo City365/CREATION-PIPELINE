@@ -9,17 +9,20 @@
 AssertionError 再包一层成 RuntimeError。所以断言看的是消息里的原因，
 不是异常类——消息里带着桩原本的文本。
 """
+
 import pytest
 
 
 def test_creation_http_is_blocked_by_default():
-    from app import create_tools
+    from app.agent.tools import create_tools
+
     with pytest.raises(RuntimeError, match='不允许真实网络请求'):
         create_tools._http('GET', '/api/state')
 
 
 def test_blocked_call_names_the_target():
-    from app import create_tools
+    from app.agent.tools import create_tools
+
     with pytest.raises(RuntimeError) as exc:
         create_tools._http('POST', '/api/images/generate')
     assert '/api/images/generate' in str(exc.value)
@@ -33,12 +36,14 @@ def test_channel_discovery_is_stubbed():
     `agent_settings.json` 里配置的 provider，那属于配置依赖不是网络依赖，
     要隔离它的是 test_system_models 那种 tmp_path 用例。
     """
-    from app.models import factory
+    from app.agent.llm import factory
+
     assert factory._wmd_channels() == []
 
 
 def test_raw_urlopen_is_blocked_too():
     """桩打在 urllib 这一层：任何绕过 _http 的直连也会被拦住。"""
     import urllib.request
+
     with pytest.raises(AssertionError, match='不允许真实网络请求'):
         urllib.request.urlopen('http://127.0.0.1:17821/api/state')

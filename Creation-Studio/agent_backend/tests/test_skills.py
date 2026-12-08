@@ -1,12 +1,14 @@
-import json
 import pytest
 from fastapi.testclient import TestClient
-from app import main, store, skills
+
+from app import main
+from app.agent.skills import skills
+from app.persistence import engine as _db_engine
 
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, 'DB', tmp_path / 'skills.db')
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'skills.db')
     main.locks.clear()
     return TestClient(main.app)
 
@@ -47,7 +49,9 @@ def test_install_skill_then_appears_in_both_lists(client):
 def test_reinstall_same_name_updates_instead_of_duplicating(client):
     body = {'name': '钩子诊断', 'description': 'v1', 'content': '第一版'}
     client.post('/agent/skills/install', headers=headers(), json=body)
-    again = client.post('/agent/skills/install', headers=headers(), json={**body, 'description': 'v2', 'content': '第二版内容'}).json()
+    again = client.post(
+        '/agent/skills/install', headers=headers(), json={**body, 'description': 'v2', 'content': '第二版内容'}
+    ).json()
     assert again['reinstalled'] is True
     custom = [s for s in client.get('/agent/skills', headers=headers()).json()['items'] if s['source'] == 'custom']
     assert len(custom) == 1
@@ -57,6 +61,10 @@ def test_reinstall_same_name_updates_instead_of_duplicating(client):
 def test_install_rejects_empty_and_oversized_content(client):
     empty = client.post('/agent/skills/install', headers=headers(), json={'name': 'x', 'content': ''})
     assert empty.status_code in (400, 422)
-    big = client.post('/agent/skills/install', headers=headers(), json={'name': 'big', 'content': 'a' * (skills.SKILL_CONTENT_LIMIT + 1)})
+    big = client.post(
+        '/agent/skills/install',
+        headers=headers(),
+        json={'name': 'big', 'content': 'a' * (skills.SKILL_CONTENT_LIMIT + 1)},
+    )
     assert big.status_code == 400
     assert '过长' in big.text

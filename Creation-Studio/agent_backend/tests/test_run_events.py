@@ -1,10 +1,11 @@
 """事件流：receipt 的每次写入都要能重放回来。"""
+
 import json
 
 import pytest
 
-from app import run_events
-
+from app.persistence import engine as _db_engine
+from app.services.runs import run_events
 
 
 def terminal(events):
@@ -13,6 +14,7 @@ def terminal(events):
         if event.get('type') in ('done', 'run_finished'):
             return event
     raise AssertionError('没有终止事件：' + str([e.get('type') for e in events]))
+
 
 def test_trace_roundtrips_flat_sets():
     receipt = run_events.trace({'id': 'r1', 'status': 'running'})
@@ -55,7 +57,7 @@ def test_deleting_a_key_replays_as_absent():
 
 def test_verify_detects_write_that_bypassed_the_proxy():
     receipt = run_events.trace({'a': 1})
-    dict.__setitem__(receipt, 'a', 99)          # 绕过代理，事件流没看见
+    dict.__setitem__(receipt, 'a', 99)  # 绕过代理，事件流没看见
     result = run_events.verify(receipt)
     assert result['ok'] is False
     assert result['diff'][0]['key'] == 'a'
@@ -63,6 +65,7 @@ def test_verify_detects_write_that_bypassed_the_proxy():
 
 def test_switch_off_returns_plain_dict_and_records_nothing():
     import os
+
     previous = os.environ.get(run_events.ENABLE_ENV)
     os.environ[run_events.ENABLE_ENV] = '0'
     try:
@@ -80,6 +83,7 @@ def test_switch_off_returns_plain_dict_and_records_nothing():
 
 def test_traced_receipt_is_json_serialisable_and_copies_to_plain_data():
     import copy
+
     receipt = run_events.trace({'id': 'r', 'tools': [{'name': 't'}]})
     receipt['tools'].append({'name': 'u'})
     text = json.dumps(receipt, ensure_ascii=False, sort_keys=True)
@@ -125,8 +129,10 @@ SESSION = {'id': 'c1', 'title': '事件流', 'updated': 1, 'messages': []}
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
-    from app import main, store
-    monkeypatch.setattr(store, 'DB', tmp_path / 'events.db')
+
+    from app import main
+
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'events.db')
     main.locks.clear()
     main.LIVE_RUNS.clear()
     main.RUN_EVENTS.clear()
@@ -137,6 +143,7 @@ def client(tmp_path, monkeypatch):
 def _stub_graph(monkeypatch):
     """把模型换成固定输出的假 graph：只要 stream() 的装配逻辑是真的。"""
     from types import SimpleNamespace
+
     from app import main
 
     class Graph:
@@ -213,4 +220,3 @@ def test_event_pagination_returns_the_tail(client, monkeypatch):
 def test_unknown_run_has_no_events(client):
     assert client.get('/agent/executions/nope/events', headers=HEADERS).status_code == 404
     assert client.get('/agent/executions/nope/projection', headers=HEADERS).status_code == 404
-

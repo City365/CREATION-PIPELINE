@@ -3,9 +3,10 @@
 规范目的：素材库里的图固定在自己的相对路径上，聊天里临时出的图走项目 media/images，
 两条路分开；所有路径都相对项目根目录，用户换根目录也不会失效。
 """
+
 from urllib.parse import quote
 
-from app import create_tools
+from app.agent.tools import create_tools
 
 
 def _tools(project=None, session_id=None, publish=None):
@@ -16,11 +17,17 @@ def _fake_http(sent, items):
     def http(method, path, body=None, **kwargs):
         sent.append((path, body))
         return {'id': 'mock', 'items': items}
+
     return http
 
 
-PNG_ITEM = {'path': 'D:/proj/assets/素材/人物/第1集/a.png', 'rel': 'assets/素材/人物/第1集/a.png',
-            'name': 'a.png', 'url': '/api/file?rel=x', 'bytes': 10}
+PNG_ITEM = {
+    'path': 'D:/proj/assets/素材/人物/第1集/a.png',
+    'rel': 'assets/素材/人物/第1集/a.png',
+    'name': 'a.png',
+    'url': '/api/file?rel=x',
+    'bytes': 10,
+}
 
 
 def test_asset_generation_sends_project_and_target_path(monkeypatch):

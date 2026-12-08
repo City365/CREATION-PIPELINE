@@ -1,10 +1,13 @@
 """贴图后的识别与预览：状态要能走到 indexed，raw 能取到原图。"""
+
 import time
 
 import pytest
 from fastapi.testclient import TestClient
 
-from app import main, store, workspace
+from app import main
+from app.persistence import engine as _db_engine
+from app.services.workspace import files as workspace
 
 PNG = bytes.fromhex(
     '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c489'
@@ -14,7 +17,7 @@ PNG = bytes.fromhex(
 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, 'DB', tmp_path / 'ws.db')
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'ws.db')
     monkeypatch.setattr(workspace, 'ROOT', tmp_path / 'workspace')
     main.locks.clear()
     return TestClient(main.app)
@@ -27,7 +30,7 @@ def headers(project='p1'):
 def test_image_upload_then_recognized(client, monkeypatch):
     # 视觉接口用假实现，避免测试依赖真实模型
     monkeypatch.setattr(
-        'app.create_tools._http',
+        'app.agent.tools.create_tools._http',
         lambda method, path, body=None, timeout=60: {'text': '一张红色圆形的测试图'},
         raising=True,
     )
@@ -52,7 +55,7 @@ def test_recognition_failure_is_reported(client, monkeypatch):
     def boom(method, path, body=None, timeout=60):
         raise RuntimeError('视觉接口 502')
 
-    monkeypatch.setattr('app.create_tools._http', boom, raising=True)
+    monkeypatch.setattr('app.agent.tools.create_tools._http', boom, raising=True)
     saved = workspace.save_upload('p1', 'bad.png', PNG)
     item = None
     for _ in range(100):

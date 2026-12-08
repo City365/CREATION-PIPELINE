@@ -1,6 +1,7 @@
 # 智能体后端（Creation-Studio Agent）
 
 FastAPI + LangChain `create_agent` 的智能体服务，端口 **17820**，供创作台 `/api/agent/*` 代理访问。
+目录结构与架构分层规范见 `ARCHITECTURE.md`。
 从业务分析项目迁入时做过一次精简：数据集/策略包、业务鉴权等外部依赖已全部移除（见 `docs/agent-backend-review.md`）。
 
 ## 运行

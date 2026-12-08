@@ -3,10 +3,12 @@
 之前这两个概念混在 cycle / max_rounds / plan.steps 里，加指标只能往 receipt
 平铺。现在 turn 是显式对象，stats 在里面，前端统计条读它。
 """
+
 import json
 
 import pytest
 
+from app.persistence import engine as _db_engine
 
 HEADERS = {'X-Project-Id': 'turn-model'}
 
@@ -14,8 +16,10 @@ HEADERS = {'X-Project-Id': 'turn-model'}
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
-    from app import main, store
-    monkeypatch.setattr(store, 'DB', tmp_path / 'turn.db')
+
+    from app import main
+
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'turn.db')
     main.locks.clear()
     main.LIVE_RUNS.clear()
     main.RUN_EVENTS.clear()
@@ -25,6 +29,7 @@ def client(tmp_path, monkeypatch):
 
 def _stub(monkeypatch, chunks=('好的', '。')):
     from types import SimpleNamespace
+
     from app import main
 
     class Graph:
@@ -44,7 +49,6 @@ def _turn(client, text='你好'):
     return terminal(events)['execution']
 
 
-
 def terminal(events):
     """终止事件：legacy 发 done，harness 发 run_finished。两者等价。"""
     for event in reversed(events):
@@ -52,10 +56,15 @@ def terminal(events):
             return event
     raise AssertionError('没有终止事件：' + str([e.get('type') for e in events]))
 
+
 def test_turn_index_counts_user_submissions(client, monkeypatch):
     _stub(monkeypatch)
-    assert client.put('/agent/sessions/c1', headers=HEADERS,
-                      json={'id': 'c1', 'title': '轮次', 'updated': 1, 'messages': []}).status_code == 200
+    assert (
+        client.put(
+            '/agent/sessions/c1', headers=HEADERS, json={'id': 'c1', 'title': '轮次', 'updated': 1, 'messages': []}
+        ).status_code
+        == 200
+    )
     first = _turn(client, '第一轮')
     second = _turn(client, '第二轮')
     third = _turn(client, '第三轮')
@@ -65,8 +74,7 @@ def test_turn_index_counts_user_submissions(client, monkeypatch):
 
 def test_turn_stats_is_the_canonical_copy_of_timing(client, monkeypatch):
     _stub(monkeypatch)
-    client.put('/agent/sessions/c1', headers=HEADERS,
-               json={'id': 'c1', 'title': '轮次', 'updated': 1, 'messages': []})
+    client.put('/agent/sessions/c1', headers=HEADERS, json={'id': 'c1', 'title': '轮次', 'updated': 1, 'messages': []})
     receipt = _turn(client)
     turn = receipt['turn']
     assert set(turn) == {'index', 'run_id', 'started_at', 'ended_at', 'step_count', 'steps', 'stats'}
@@ -76,15 +84,22 @@ def test_turn_stats_is_the_canonical_copy_of_timing(client, monkeypatch):
     assert turn['ended_at'] == receipt['finished_at']
     assert turn['started_at'] <= turn['ended_at']
     # 假 graph 不跑 CycleTrace 中间件，所以 model_calls 是 0；这里只校验字段齐全且同源
-    assert set(turn['stats']) == {'llm_ms', 'tool_ms', 'model_calls', 'tool_calls', 'ttft_ms',
-                                 'decode_ms', 'decode_tokens', 'tps'}
+    assert set(turn['stats']) == {
+        'llm_ms',
+        'tool_ms',
+        'model_calls',
+        'tool_calls',
+        'ttft_ms',
+        'decode_ms',
+        'decode_tokens',
+        'tps',
+    }
     assert turn['step_count'] == turn['stats']['model_calls']
 
 
 def test_turn_survives_the_event_roundtrip(client, monkeypatch):
     _stub(monkeypatch)
-    client.put('/agent/sessions/c1', headers=HEADERS,
-               json={'id': 'c1', 'title': '轮次', 'updated': 1, 'messages': []})
+    client.put('/agent/sessions/c1', headers=HEADERS, json={'id': 'c1', 'title': '轮次', 'updated': 1, 'messages': []})
     receipt = _turn(client)
     projection = client.get('/agent/executions/' + receipt['id'] + '/projection', headers=HEADERS).json()
     assert projection['identical'] is True, projection['diff']

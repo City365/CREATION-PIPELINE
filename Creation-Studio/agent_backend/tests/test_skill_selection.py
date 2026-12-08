@@ -3,19 +3,22 @@
 点没点 @、@ 了几个、点完又把技能取消掉、干脆直接写技能名——最后都要收敛成同一份 picks，
 否则模型看到的是一串自己看不懂的 @技能名，或者上一句话的技能的配置被配到这一句上。
 """
+
 from types import SimpleNamespace
 
-from app import skills
-from app.chat_policy import system_prompt
-from app.harness import policy
+from app.agent.prompts.chat_policy import system_prompt
+from app.agent.runtime import policy
+from app.agent.skills import skills
 
 
 def table():
     """内置三条的目录表：名字与 id 都是键，跟 skills.index() 的形状一致。"""
     out = {}
-    for key, name, topic in (('novel', '小说创作', 'novel'),
-                             ('script', '小说转剧本', 'script'),
-                             ('storyboard', '剧本转分镜', 'storyboard')):
+    for key, name, topic in (
+        ('novel', '小说创作', 'novel'),
+        ('script', '小说转剧本', 'script'),
+        ('storyboard', '剧本转分镜', 'storyboard'),
+    ):
         entry = {'id': key, 'plugin_id': '', 'name': name, 'topic': topic, 'source': 'builtin'}
         out[key] = entry
         out[name] = entry
@@ -94,9 +97,11 @@ def test_single_selection_matches_legacy_prompt_bytes():
 
 
 def test_multi_selection_prompt_names_every_topic():
-    prompt = system_prompt('novel', '小说创作、剧本转分镜',
-                           selection=[{'name': '小说创作', 'topic': 'novel'},
-                                      {'name': '剧本转分镜', 'topic': 'storyboard'}])
+    prompt = system_prompt(
+        'novel',
+        '小说创作、剧本转分镜',
+        selection=[{'name': '小说创作', 'topic': 'novel'}, {'name': '剧本转分镜', 'topic': 'storyboard'}],
+    )
     assert 'topic=novel' in prompt and 'topic=storyboard' in prompt
     assert '共 2 个' in prompt
     assert '按顺序' in prompt, '多选要讲清谁先谁后'

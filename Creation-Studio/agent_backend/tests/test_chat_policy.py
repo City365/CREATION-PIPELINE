@@ -1,11 +1,13 @@
 import json
-from langchain_core.messages import AIMessageChunk
-from app.chat_policy import selected_topic, system_prompt
-from app.harness.completion import validate
-from app.task_tools import build_task_tools
-from app import main, store
-from fastapi.testclient import TestClient
 
+from fastapi.testclient import TestClient
+from langchain_core.messages import AIMessageChunk
+
+from app import main
+from app.agent.prompts.chat_policy import selected_topic, system_prompt
+from app.agent.runtime.completion import validate
+from app.agent.tools.task_tools import build_task_tools
+from app.persistence import engine as _db_engine
 
 
 def terminal(events):
@@ -14,6 +16,7 @@ def terminal(events):
         if event.get('type') in ('done', 'run_finished'):
             return event
     raise AssertionError('没有终止事件：' + str([e.get('type') for e in events]))
+
 
 def test_no_skill_has_no_workflow_and_completes_without_plan():
     assert selected_topic() == ''
@@ -36,20 +39,25 @@ def test_only_explicitly_selected_guidance_can_be_read():
 
 
 def test_greeting_stream_uses_general_identity_and_excludes_workflow_tools(tmp_path, monkeypatch):
-    monkeypatch.setattr(store, 'DB', tmp_path / 'chat.db')
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'chat.db')
     captured = {}
+
     class Graph:
         async def astream(self, *args, **kwargs):
             yield 'messages', (AIMessageChunk(content='你好！'), {})
+
     def create(**kwargs):
         captured.update(kwargs)
         return Graph()
+
     monkeypatch.setattr(main, 'create_agent', create)
     monkeypatch.setattr(main, 'create_chat_model', lambda: object())
     main.locks.clear()
     client = TestClient(main.app)
     headers = {'X-Project-Id': 'chat-policy'}
-    client.put('/agent/sessions/test', headers=headers, json={'id': 'test', 'title': 'test', 'updated': 1, 'messages': []})
+    client.put(
+        '/agent/sessions/test', headers=headers, json={'id': 'test', 'title': 'test', 'updated': 1, 'messages': []}
+    )
     response = client.post('/agent/chat', headers=headers, json={'session_id': 'test', 'text': '你好'})
     assert response.status_code == 200
     events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith('data: ')]

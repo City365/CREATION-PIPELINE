@@ -1,12 +1,15 @@
 """端到端：应用包声明 MCP server，工具就出现在 agent 的工具表里。"""
-import json
+
 import pathlib
 import sys
 
 import pytest
 
-from app import app_packs, mcp, spill
-from app.app_packs.base import Pack
+from app.agent import app_packs
+from app.agent.app_packs.base import Pack
+from app.agent.mcp import client as mcp
+from app.agent.tools import spill
+from app.persistence import engine as _db_engine
 
 FIXTURE = pathlib.Path(__file__).resolve().parent / 'fixtures' / 'mcp_echo_server.py'
 HEADERS = {'X-Project-Id': 'mcp-runtime'}
@@ -17,12 +20,21 @@ ECHO = {'name': 'echo-test', 'command': sys.executable, 'args': [str(FIXTURE)], 
 @pytest.fixture
 def client(tmp_path, monkeypatch):
     from fastapi.testclient import TestClient
-    from app import main, store
-    monkeypatch.setattr(store, 'DB', tmp_path / 'mcp.db')
+
+    from app import main
+
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'mcp.db')
     monkeypatch.setattr(spill, 'ROOT', tmp_path / 'spills')
     mcp.shutdown()
-    pack = Pack(id='mcp-test', name='MCP 测试', product='TEST', forbidden_pipelines='固定流程',
-                policies=[], skill_topics={}, mcp_servers=[ECHO])
+    pack = Pack(
+        id='mcp-test',
+        name='MCP 测试',
+        product='TEST',
+        forbidden_pipelines='固定流程',
+        policies=[],
+        skill_topics={},
+        mcp_servers=[ECHO],
+    )
     monkeypatch.setitem(app_packs.PACKS, 'mcp-test', pack)
     monkeypatch.setenv(app_packs.ENV, 'mcp-test')
     main.locks.clear()
@@ -35,6 +47,7 @@ def client(tmp_path, monkeypatch):
 
 def _stub(monkeypatch, captured):
     from types import SimpleNamespace
+
     from app import main
 
     class Graph:
@@ -52,10 +65,8 @@ def _stub(monkeypatch, captured):
 def test_pack_mcp_servers_reach_the_tool_list(client, monkeypatch):
     captured = {}
     _stub(monkeypatch, captured)
-    client.put('/agent/sessions/c1', headers=HEADERS,
-               json={'id': 'c1', 'title': 'mcp', 'updated': 1, 'messages': []})
-    assert client.post('/agent/chat', headers=HEADERS,
-                       json={'session_id': 'c1', 'text': '你好'}).status_code == 200
+    client.put('/agent/sessions/c1', headers=HEADERS, json={'id': 'c1', 'title': 'mcp', 'updated': 1, 'messages': []})
+    assert client.post('/agent/chat', headers=HEADERS, json={'session_id': 'c1', 'text': '你好'}).status_code == 200
     names = sorted(t.name for t in captured['tools'])
     assert 'mcp__echo-test__echo' in names
     assert 'mcp__echo-test__fail' in names

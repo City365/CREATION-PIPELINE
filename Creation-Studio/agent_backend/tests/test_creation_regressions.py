@@ -8,9 +8,11 @@ from types import SimpleNamespace
 import pytest
 from langchain_core.messages import ToolMessage
 
-from app import create_tools, store
-from app.harness import recovery, registry, run_store, runtime
-from app.harness.tool_gateway import ToolGateway
+from app.agent.runtime import recovery, registry, runtime
+from app.agent.runtime.tool_gateway import ToolGateway
+from app.agent.tools import create_tools
+from app.persistence import engine as _db_engine
+from app.persistence import harness_runs as run_store
 
 
 def test_creation_tools_are_registered():
@@ -26,7 +28,9 @@ def test_creation_tools_are_registered():
 
 def test_image_tool_preserves_reference_paths(monkeypatch):
     sent = []
-    monkeypatch.setattr(create_tools, '_http', lambda method, path, body, **kw: sent.append(body) or {'id': 'mock', 'items': []})
+    monkeypatch.setattr(
+        create_tools, '_http', lambda method, path, body, **kw: sent.append(body) or {'id': 'mock', 'items': []}
+    )
     tool = next(t for t in create_tools.build_creation_tools() if t.name == 'generate_image')
     result = tool.invoke({'prompt': '保留人物，调整背景', 'refs': ['D:/refs/hero.png']})
     assert result['ok']
@@ -45,9 +49,14 @@ def test_internal_credentials_are_sent(monkeypatch, tmp_path, source):
     captured = []
 
     class Response:
-        def __enter__(self): return self
-        def __exit__(self, *args): pass
-        def read(self): return b'{"ok":true,"data":{"status":"ok"}}'
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            pass
+
+        def read(self):
+            return b'{"ok":true,"data":{"status":"ok"}}'
 
     def open_request(req, **kwargs):
         captured.append(req)
@@ -59,7 +68,7 @@ def test_internal_credentials_are_sent(monkeypatch, tmp_path, source):
 
 
 def test_media_writes_are_deduplicated_and_blocked_on_resume(monkeypatch, tmp_path):
-    monkeypatch.setattr(store, 'DB', tmp_path / 'runs.db')
+    monkeypatch.setattr(_db_engine, 'DB', tmp_path / 'runs.db')
     monkeypatch.setenv('HARNESS_AUTH_MODE', 'development')
 
     async def check():
@@ -99,6 +108,7 @@ def test_standalone_startup_uses_this_backend():
     assert '%~dp0agent_backend\\data\\agent_settings.json' in script
     resolved = subprocess.check_output(
         [sys.executable, '-B', '-c', "import importlib.util; print(importlib.util.find_spec('app').origin)"],
-        cwd=root / 'agent_backend', text=True,
+        cwd=root / 'agent_backend',
+        text=True,
     ).strip()
     assert Path(resolved).resolve() == root / 'agent_backend' / 'app' / '__init__.py'

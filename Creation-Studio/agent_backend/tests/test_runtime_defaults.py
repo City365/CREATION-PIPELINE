@@ -5,8 +5,9 @@
 而是 allowlist 这个机制本身不适合产品级：项目 id 是用户新建项目时才生成的，
 不可能预先列进启动脚本。
 """
-from app.harness import runtime
-from app.models.factory import with_retry
+
+from app.agent.llm.factory import with_retry
+from app.agent.runtime import runtime
 
 
 def _env(monkeypatch):

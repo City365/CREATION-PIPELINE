@@ -1,8 +1,9 @@
 """创作台业务实体工具测试：studio_query 与强类型写入工具（含 X-Project-Id 透传与 readonly 拦截）。"""
+
 import json
 
-from app import create_tools, studio_tools
-from app.harness import registry
+from app.agent.runtime import registry
+from app.agent.tools import create_tools, studio_tools
 
 
 def _invoke(tools, _tool_name, **kwargs):
@@ -83,12 +84,24 @@ def test_studio_write_tools_typed_and_readonly_blocked(monkeypatch):
     # workspace 档位正常走强类型 payload 并透传 projectId
     ws = {t.name: t for t in studio_tools.build_studio_tools(project='p1', mode='workspace')}
     assert _invoke(ws, 'bind_asset_subject', rel='人物/a.png', subject='林清栀')['ok'] is True
-    assert _invoke(ws, 'update_shot_slot', shot='S01', slot='first', source='人物/a.png', task_title='第1集')['ok'] is True
+    assert (
+        _invoke(ws, 'update_shot_slot', shot='S01', slot='first', source='人物/a.png', task_title='第1集')['ok'] is True
+    )
     assert _invoke(ws, 'assign_media_episode', action='assign', episode_id='ep1', rels=['2026/a.mp4'])['ok'] is True
 
     # 不允许 delete / 未知 action
     assert _invoke(ws, 'assign_media_episode', action='delete', episode_id='ep1')['ok'] is False
 
     assert calls[0] == ('POST', '/api/assets/subject', {'rel': '人物/a.png', 'subject': '林清栀'}, 'p1')
-    assert calls[1] == ('POST', '/api/assets/shot/slot', {'shot': 'S01', 'slot': 'first', 'source': '人物/a.png', 'taskTitle': '第1集'}, 'p1')
-    assert calls[2] == ('POST', '/api/media/episodes', {'action': 'assign', 'projectId': 'p1', 'episodeId': 'ep1', 'rels': ['2026/a.mp4']}, 'p1')
+    assert calls[1] == (
+        'POST',
+        '/api/assets/shot/slot',
+        {'shot': 'S01', 'slot': 'first', 'source': '人物/a.png', 'taskTitle': '第1集'},
+        'p1',
+    )
+    assert calls[2] == (
+        'POST',
+        '/api/media/episodes',
+        {'action': 'assign', 'projectId': 'p1', 'episodeId': 'ep1', 'rels': ['2026/a.mp4']},
+        'p1',
+    )

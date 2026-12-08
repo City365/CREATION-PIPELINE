@@ -1,10 +1,12 @@
 """MCP 客户端：握手、工具发现、调用、错误传播、超长结果落盘。"""
+
 import pathlib
 import sys
 
 import pytest
 
-from app import mcp, spill
+from app.agent.mcp import client as mcp
+from app.agent.tools import spill
 
 FIXTURE = pathlib.Path(__file__).resolve().parent / 'fixtures' / 'mcp_echo_server.py'
 
@@ -63,8 +65,7 @@ def test_error_flag_is_propagated_not_raised():
 
 def test_call_events_are_published():
     seen = []
-    tools = {t.name: t for t in mcp.build_mcp_tools([config()], project='p', run_id='r',
-                                                   publish=seen.append)}
+    tools = {t.name: t for t in mcp.build_mcp_tools([config()], project='p', run_id='r', publish=seen.append)}
     tools['mcp__echo-test__echo'].invoke({'text': 'x'})
     assert seen and seen[-1]['type'] == 'tool'
     assert seen[-1]['source'] == 'mcp'
@@ -74,6 +75,7 @@ def test_call_events_are_published():
 
 def test_long_result_is_spilled():
     import json
+
     tools = {t.name: t for t in mcp.build_mcp_tools([config()], project='p', run_id='r')}
     result = tools['mcp__echo-test__big'].invoke({'chars': mcp.MAX_RESULT_CHARS + 5000})
     payload = json.loads(result['content'])
@@ -92,8 +94,13 @@ def test_unknown_tool_surfaces_server_error():
 def test_silent_server_times_out_instead_of_hanging():
     """不回复握手的服务器必须超时报错，不能把请求线程挂死。"""
     import time
-    silent = {'name': 'silent', 'command': sys.executable,
-              'args': ['-c', 'import time; time.sleep(30)'], 'timeout': 0.5}
+
+    silent = {
+        'name': 'silent',
+        'command': sys.executable,
+        'args': ['-c', 'import time; time.sleep(30)'],
+        'timeout': 0.5,
+    }
     started = time.monotonic()
     with pytest.raises(mcp.McpError):
         mcp.server_for(silent)
@@ -101,7 +108,7 @@ def test_silent_server_times_out_instead_of_hanging():
 
 
 def test_lazy_mcp_loading_exposes_describe_and_call_proxies():
-    from app.harness import registry
+    from app.agent.runtime import registry
 
     tools = {t.name: t for t in mcp.build_mcp_tools([config(loading='lazy')], project='p', run_id='r')}
     assert sorted(tools.keys()) == ['call_mcp_tool', 'describe_mcp_tool']
@@ -114,9 +121,10 @@ def test_lazy_mcp_loading_exposes_describe_and_call_proxies():
     desc = tools['describe_mcp_tool'].invoke({'server': 'echo-test', 'tool': 'echo'})
     assert desc['ok'] is True and desc['inputSchema']['required'] == ['text']
 
-    called = tools['call_mcp_tool'].invoke({'server': 'echo-test', 'tool': 'echo', 'arguments': {'text': '懒加载', 'times': 2}})
+    called = tools['call_mcp_tool'].invoke(
+        {'server': 'echo-test', 'tool': 'echo', 'arguments': {'text': '懒加载', 'times': 2}}
+    )
     assert called['ok'] is True and called['content'] == '懒加载懒加载'
 
     missing = tools['describe_mcp_tool'].invoke({'server': 'echo-test', 'tool': 'nope'})
     assert missing['ok'] is False
-
